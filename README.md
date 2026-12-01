@@ -11,6 +11,7 @@ Each skill is self-contained, cross-platform, and documented with exact commands
 | Skill | Purpose | Default Backend | Location |
 |---|---|---|---|
 | `hermes-orchestrator` | Model-agnostic orchestrator workflow where your chosen orchestrator model plans, delegates, reviews, and verifies while Hermes Agent executes tasks. | `nous` / `tencent/hy4-flash:free` (configurable anytime) | [SKILL.md](./skills/hermes-orchestrator/SKILL.md) |
+| `proteus-skills` | Create, edit, and simulate real Proteus (`.pdsprj`) schematics and MCU circuits on Windows — extended with native **Proteus 9 Professional (x64/Qt5)** `v610` `.LIB`, `CDB v9` / `FILEVER="905"`, and UI Automation simulation support alongside Proteus 8.16. | Vendored `proteus-automatic-api` (Proteus 8.16 + Proteus 9) | [SKILL.md](./skills/proteus-skills/SKILL.md) |
 
 ---
 
@@ -67,6 +68,25 @@ cp -R ./skills/hermes-orchestrator ~/.gemini/config/skills/hermes-orchestrator
    ```
 
 See [SKILL.md](./skills/hermes-orchestrator/SKILL.md) for the full orchestration workflow, parallel `--worktree` isolation, and multi-turn `--session` usage.
+
+---
+
+## Using `proteus-skills` (Proteus 9 & Proteus 8.16)
+
+1. **Install globally for Antigravity (Windows PowerShell):**
+
+   ```powershell
+   Copy-Item -Recurse -Force ".\skills\proteus-skills" "$HOME\.gemini\config\skills\proteus-skills"
+   python "$HOME\.gemini\config\skills\proteus-skills\scripts\setup_proteus9.py"
+   ```
+
+2. **Run the non-destructive smoke test:**
+
+   ```powershell
+   "$HOME\.gemini\config\skills\proteus-skills\.venv-proteus\Scripts\python.exe" -c "import proteus_automatic_api as p; lib = p.Library(); print('Devices:', len(lib._entries), 'Skipped:', len(lib.skipped))"
+   ```
+
+Adapted from [kudoumakoto6523-design/proteus-skills](https://github.com/kudoumakoto6523-design/proteus-skills) and [kudoumakoto6523-design/Proteus_automatic_package](https://github.com/kudoumakoto6523-design/Proteus_automatic_package) (MIT License). See [skills/proteus-skills/SKILL.md](./skills/proteus-skills/SKILL.md) for details.
 
 ---
 
