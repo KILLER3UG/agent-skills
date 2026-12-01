@@ -28,8 +28,8 @@ AI agent skill for creating, editing, and simulating real **Proteus (`.pdsprj`)*
 
 ## Quick Setup
 
-1. Copy this folder into your global skills directory (e.g., `~/.gemini/config/skills/proteus-skills`).
-2. Run the portable bootstrap script:
+1. Install this skill into your agent's global skills directory (from the repo root, run `python scripts/install_skills.py --target all --skill proteus-skills`, or copy this folder manually to `~/.gemini/config/skills/proteus-skills`, `~/.claude/skills/proteus-skills`, or `~/.codex/skills/proteus-skills`).
+2. Run the portable bootstrap script (automatically executed by `install_skills.py` on Windows):
 
    ```powershell
    python "<skill-dir>/scripts/setup_proteus9.py"
@@ -40,6 +40,8 @@ AI agent skill for creating, editing, and simulating real **Proteus (`.pdsprj`)*
    ```powershell
    "<skill-dir>/.venv-proteus/Scripts/python.exe" -c "import proteus_automatic_api as p; lib = p.Library(); print('Devices:', len(lib._entries), 'Skipped:', len(lib.skipped))"
    ```
+
+> **Programmatic only (no Computer Use):** All schematic editing, simulation control, log inspection, and PNG screenshots run through `proteus_automatic_api` in a **native Windows shell** (not WSL). Do not drive Proteus with Computer Use / mouse-keyboard GUI tools.
 
 ---
 

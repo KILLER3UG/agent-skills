@@ -1,6 +1,6 @@
 ---
 name: proteus-skills
-description: Create, edit, and simulate real Proteus/ISIS circuit projects (.pdsprj) via the vendored proteus-automatic-api Python library (supports both Proteus 9 Professional and Proteus 8.16), load MCU firmware, and inspect live simulation state. Use when the user asks for Proteus automation, creating or modifying .pdsprj schematics, or simulating circuits in Proteus; do not use for plain circuit theory or conceptual diagrams.
+description: Programmatically create, edit, and simulate real Proteus/ISIS circuit projects (.pdsprj) via the vendored proteus-automatic-api Python library (supports both Proteus 9 Professional and Proteus 8.16), load MCU firmware, inspect live simulation state/logs, and capture PNG screenshots without using Computer Use or mouse/keyboard GUI automation. Use whenever the user asks for Proteus automation, creating or modifying .pdsprj schematics, or simulating circuits in Proteus; do not use for plain circuit theory or conceptual diagrams.
 license: MIT
 ---
 
@@ -46,7 +46,12 @@ On Windows with Proteus 9 Professional installed, this auto-detects `%LOCALAPPDA
 
 ## Workflow & Operating Rules
 
-Perform Proteus operations through the public `proteus_automatic_api` API (`Library`, `Circuit`, `Project`, `Session`, `Simulation`). Report capability gaps honestly rather than faking simulation results.
+### Programmatic-Only Rule (Do NOT Use Computer Use)
+
+- **Never use Computer Use or external GUI/mouse/keyboard automation** (including Claude Computer Use, Codex `computer`, `orca-computer-use` / `orca computer`, PyAutoGUI, AutoHotkey, or manual clicking/dragging inside the Proteus UI) to build schematics, wire components, run simulations, inspect logs, or capture screenshots.
+- Perform **all** Proteus operations through the vendored `proteus_automatic_api` Python API (`Library`, `Circuit`, `Project`, `Session`, `Simulation`). On Proteus 9, `Session` and `Simulation` already include a built-in, zero-mouse Windows UI Automation bridge (`proteus9_uia.py`) that starts/stops simulations, reads the Simulation Log table, and captures PNG screenshots via `session.screenshot()`.
+- **Native Windows & sandbox requirement (Claude Code / Codex):** Run `setup_proteus9.py` and simulation scripts in a **native Windows shell** (PowerShell or `cmd.exe`, **not WSL/Linux**). Live simulation (`Session`, `Simulation`, `session.screenshot()`) launches `PDS.exe` and calls Windows `.NET UIAutomationClient` / `PrintWindow`, which require access to the interactive Windows desktop session. If a shell sandbox blocks launching `PDS.exe` or querying Windows UI Automation, **stop and request unsandboxed / native Windows execution permissions** — do **not** fall back to Computer Use.
+- Report capability gaps honestly rather than faking simulation results. If a task requires a Proteus 9 GUI-only interaction not yet covered by `proteus_automatic_api` (such as toggling an interactive switch where `interactive_native.py` is 8.16-only), explain the gap first and ask the user before attempting any GUI workaround.
 
 ### Task Routing
 

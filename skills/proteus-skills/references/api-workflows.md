@@ -203,7 +203,7 @@ finally:
 
 ## Circuit Screenshots (Required Deliverable)
 
-Every completed Proteus schematic or simulation task **must** include a final PNG screenshot in the response to the user. Capture what the schematic or live simulation looks like in Proteus without moving the mouse. On Proteus 9, `zoom_to_sheet=True` invokes the native **Zoom To View Entire Sheet** toolbar button before capturing via Windows `PrintWindow` (with automatic fallback if needed):
+Every completed Proteus schematic or simulation task **must** include a final PNG screenshot in the response to the user. Capture what the schematic or live simulation looks like in Proteus programmatically via `session.screenshot(...)` — **do not use Computer Use or external screen-capture/clicking tools**. On Proteus 9, `zoom_to_sheet=True` invokes the native **Zoom To View Entire Sheet** toolbar button via UIA (without moving the mouse) before capturing via Windows `PrintWindow` (with automatic fallback if needed):
 
 ```python
 from pathlib import Path

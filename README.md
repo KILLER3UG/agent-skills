@@ -17,7 +17,18 @@ Each skill is self-contained, cross-platform, and documented with exact commands
 
 ## Quick Install
 
-Copy (or symlink) the desired skill folder from `skills/<skill-name>` into your agent's global or project skills directory:
+Use the included cross-agent installer (copies skills and automatically runs `setup_proteus9.py` on Windows):
+
+```powershell
+# Install all skills for Antigravity, Claude Code, and Codex at once
+python scripts/install_skills.py --target all
+
+# Or install for a specific agent only (claude | codex | antigravity | agents | hermes)
+python scripts/install_skills.py --target claude --skill proteus-skills
+python scripts/install_skills.py --target codex --skill proteus-skills
+```
+
+Or copy (or symlink) the desired skill folder manually from `skills/<skill-name>` into your agent's global or project skills directory:
 
 | Agent / Environment | Global Skills Path | Project Skills Path |
 |---|---|---|
@@ -25,6 +36,8 @@ Copy (or symlink) the desired skill folder from `skills/<skill-name>` into your 
 | **Codex** | `~/.codex/skills/` | `.agents/skills/` |
 | **Claude Code** | `~/.claude/skills/` | `.claude/skills/` |
 | **Hermes Agent** | `~/.hermes/skills/` (Windows: `%LOCALAPPDATA%\hermes\skills\`) | `.hermes/skills/` |
+
+> **Important for Claude Code & Codex users:** Claude Code and Codex do not read `.agents/skills.json`. Install `proteus-skills` into `~/.claude/skills/` or `~/.codex/skills/` (using `scripts/install_skills.py`) so the agent discovers the programmatic Python API instead of falling back to Computer Use. On Windows, run Proteus simulation commands in a **native Windows shell** (not WSL) with desktop access enabled.
 
 ### Example (Windows PowerShell — install `hermes-orchestrator` globally for Antigravity)
 
