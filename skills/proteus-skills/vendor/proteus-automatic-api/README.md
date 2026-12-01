@@ -11,7 +11,7 @@ Python library for programmatically creating, editing, and simulating real **Pro
 - **Auto-detected paths:** Automatically locates `%LOCALAPPDATA%\Programs\Labcenter Electronics\Proteus 9 Professional\Bin\PDS.exe`, `%LOCALAPPDATA%\Labcenter Electronics\Proteus 9 Professional\Library`, and `...\Samples\Graph Based Simulation\Rescap.pdsprj` (with fallback to Proteus 8 defaults).
 - **`.LIB` `v610` parser (`device_library.py`, `pin_geometry.py`):** Parses both Proteus 9 (`v610`, 1352-byte header, 276-byte entries) and Proteus 8 (`v400`, 32-byte header, 80-byte entries) device catalogs.
 - **Native `.pdsprj` `FILEVER="905"` / `CDB v9` codec (`proteus_project.py`, `component_codec.py`, `net_objects.py`, `wire_codec.py`):** Reads and writes `CDB v9` (`<H` strings, 15-byte entity/property bridge), `ROOT.DSN` `<I` text records, `<H` symbols/terminals, `0xFB 0xFF` embedded definition groups with GUID metadata, and `0x06 0x03` pin markers, while preserving Proteus 8 (`FILEVER 840/847`, `CDB v7`) compatibility.
-- **Clean Qt5 UI Automation session driver (`proteus9_uia.py`, `proteus_session.py`, `simulation.py`):** Drives `start()`, `pause()`, `stop()`, `close()`, and live `StatusBar` simulation time readback on Proteus 9 without DLL reverse-engineering or raw process memory reading.
+- **Clean Qt5 UI Automation session driver (`proteus9_uia.py`, `proteus_session.py`, `simulation.py`):** Drives `start()`, `pause()`, `stop()`, `close()`, live `StatusBar` simulation time readback, and PNG schematic screenshots (`session.screenshot()`) on Proteus 9 without DLL reverse-engineering or raw process memory reading.
 
 ---
 

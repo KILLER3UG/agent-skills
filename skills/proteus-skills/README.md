@@ -13,6 +13,7 @@ AI agent skill for creating, editing, and simulating real **Proteus (`.pdsprj`)*
 | **Device Library Lookup** | Indexes both Proteus 9 (`v610`) and Proteus 8 (`v400`) `.LIB` catalogs (57,000+ parts with pin geometry, models, and package pinouts). |
 | **Schematic Create & Edit** | Creates or opens `.pdsprj` projects (`FILEVER="905"` / `CDB v9` and `FILEVER="840"/"847"` / `CDB v7`), imports devices, places/moves/rotates parts, routes orthogonal wires & junctions, adds power/ground/net terminals, and verifies via save + reopen. |
 | **Live Simulation Control** | Launches Proteus via `Session`, starts/pauses/stops simulation via `Simulation`, and reads the live simulation clock (`ANIMATING` / `PAUSED` seconds) — using Windows UI Automation on Proteus 9 (zero DLL memory reading) and Win32 menus on Proteus 8.16. |
+| **Circuit Screenshots (PNG)** | Captures clean PNG screenshots of the schematic or running simulation via `session.screenshot("circuit.png", zoom_to_sheet=True, overwrite=True)` using native `Zoom To View Entire Sheet` + Windows `PrintWindow`. |
 | **Firmware Utilities** | Validates Intel `.hex` checksums and `.elf` headers (`firmware_info`), extracts embedded firmware (`extract_firmware`), and configures MCU properties. |
 | **Interactive Controls & Waveforms (Proteus 8.16)** | Binds switches/buttons (`bind_controls`), toggles states during timed runs, exports SDF netlists, and exports waveform CSVs (`export_graph`, `sample_graph`). |
 

@@ -245,6 +245,22 @@ class Session:
         finally:
             path.unlink()
 
+    def screenshot(self, destination, *, zoom_to_sheet=True, overwrite=False):
+        """Capture the active Proteus schematic window to a PNG file.
+
+        Args:
+            destination: Output .png path.
+            zoom_to_sheet: Click 'Zoom To View Entire Sheet' before capturing (Proteus 9).
+            overwrite: Replace an existing file when True.
+        """
+        self._wait(self._ready)
+        return p9_uia.screenshot(
+            self.pid,
+            destination,
+            zoom_to_sheet=bool(zoom_to_sheet and getattr(self, "is_proteus9", False)),
+            overwrite=overwrite,
+        )
+
     def save(self):
         before = self.project.stat().st_mtime_ns
         self.menu("File/Save Project")

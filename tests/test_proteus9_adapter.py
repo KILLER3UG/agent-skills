@@ -146,6 +146,19 @@ class TestProteus9Adapter(unittest.TestCase):
         self.assertTrue(setup_proteus9.VENDOR_API_DIR.is_dir())
         self.assertTrue((setup_proteus9.VENDOR_API_DIR / "proteus_automatic_api.py").is_file())
 
+    def test_screenshot_validation_and_session_method(self):
+        import proteus_session
+
+        self.assertTrue(callable(getattr(proteus_session.Session, "screenshot", None)))
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "circuit.jpg"
+            with self.assertRaises(ValueError):
+                proteus9_uia.screenshot(1234, bad)
+            existing = Path(tmp) / "circuit.png"
+            existing.write_bytes(b"png")
+            with self.assertRaises(FileExistsError):
+                proteus9_uia.screenshot(1234, existing, overwrite=False)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -193,6 +193,27 @@ finally:
 
 ---
 
+## Circuit Screenshots
+
+Capture what a schematic or live simulation looks like in Proteus as a PNG image without moving the mouse. On Proteus 9, `zoom_to_sheet=True` invokes the native **Zoom To View Entire Sheet** toolbar button before capturing via Windows `PrintWindow` (with automatic fallback if needed):
+
+```python
+from pathlib import Path
+from proteus_automatic_api import Session
+
+s = Session(project_path)
+try:
+    shot = s.screenshot(Path("proteus-output/circuit.png"), zoom_to_sheet=True, overwrite=True)
+    print(shot)  # {'path': '...', 'width': 1936, 'height': 1208, 'method': 'PrintWindow'}
+finally:
+    s.close()
+```
+
+- You can call `s.screenshot(...)` both before starting simulation (clean schematic view) and during/after `sim.start()` or `sim.pause()` (live animated state — e.g., LEDs lit, logic probe states).
+- After saving the PNG, inspect the image visually to catch overlapping component labels (`label_offsets`), cramped spacing, or stray wires before handing off the `.pdsprj`.
+
+---
+
 ## Per-Task Verification
 
 Prefer focused assertions in each task script to verify component values, expected connections, expected isolations, and live simulation health:

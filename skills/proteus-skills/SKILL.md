@@ -39,7 +39,7 @@ On Windows with Proteus 9 Professional installed, this auto-detects `%LOCALAPPDA
 | **Path auto-detection** | Auto-detects `%LOCALAPPDATA%\Programs\Labcenter Electronics\Proteus 9 Professional\Bin\PDS.exe`, `\Library`, and `\Samples\Graph Based Simulation\Rescap.pdsprj` | Supports explicit path arguments or default Proteus 8 paths |
 | **Library search & import (`Library`, `Circuit.import_device`)** | Full support for `v610` and `v400` `.LIB` catalogs (pins, models, packages) | Supports `v400` `.LIB` |
 | **Schematic create / edit / reopen (`Project`, `Circuit`)** | Full support for `FILEVER="905"` / `CDB v9` / `0xFB 0xFF` definition groups, components, wires, junctions, and power/ground terminals | Full support for `FILEVER="840"/"847"` / `CDB v7` |
-| **Live session & simulation control (`Session`, `Simulation`)** | Drives `start()`, `pause()`, `stop()`, `close()`, and reads the live `StatusBar` simulation clock cleanly via Windows UI Automation (`proteus9_uia.py`, zero DLL memory reading) | Uses Win32 menus and WINCORE status bar |
+| **Live session & simulation control (`Session`, `Simulation`)** | Drives `start()`, `pause()`, `stop()`, `close()`, reads the live `StatusBar` simulation clock, and captures PNG circuit screenshots (`session.screenshot()`) via Windows UI Automation (`proteus9_uia.py`, zero DLL memory reading) | Uses Win32 menus, WINCORE status bar, and supports `session.screenshot()` |
 | **Live actuator memory readback (`interactive_native.py`)** | Not applicable (32-bit 8.16 only); on Proteus 9 use **Generator Scripts**, clock/pulse sources, or `LOGICSTATE` properties for stimulus | Supports `bind_controls`, `press`, `release`, `set_switch` |
 
 ---
@@ -55,6 +55,7 @@ Perform Proteus operations through the public `proteus_automatic_api` API (`Libr
 | Search device catalogs | `Library().search(query)` / `Library().get(name, library)` |
 | Create or edit schematics, parts, wires, power/ground terminals | [API Workflows](references/api-workflows.md#schematics-and-netlists): `Circuit`, `Circuit.open`, `Circuit.import_device`, `add`, `connect`, `add_terminal`, `save` |
 | Launch Proteus, control simulation, inspect live clock & firmware | [API Workflows](references/api-workflows.md#mcu-simulation): `Session`, `Simulation` (`start`, `pause`, `stop`, `status`), `firmware_info`, `extract_firmware` |
+| Capture circuit screenshot (PNG) for visual inspection | [API Workflows](references/api-workflows.md#circuit-screenshots): `session.screenshot("circuit.png", zoom_to_sheet=True, overwrite=True)` |
 | Buttons, switches, and logic inputs (Proteus 8.16) | [Interactive Controls](references/interactive-controls.md): `bind_controls` → save/reopen → `press` / `release` / `set_switch` |
 | Voltage/current graphs & waveform CSV (Proteus 8.16 / existing graphs) | [API Workflows](references/api-workflows.md#graphs-and-analog-measurements): `graphs`, `export_graph`, `sample_graph` |
 
@@ -63,5 +64,5 @@ Perform Proteus operations through the public `proteus_automatic_api` API (`Libr
 1. Confirm whether the user wants a new project or edits to an existing `.pdsprj`, plus target output path, components/firmware, and expected behavior.
 2. **Use `Circuit()`** (auto-loads the default `Rescap.pdsprj` template) or `Circuit(template_project=...)` for new schematics; **use `Circuit.open(path)`** to modify an existing project.
 3. Search parts with `Library().search(...)`, import missing parts with `circuit.import_device(name, library=...)` (works directly with Proteus 9 `v610` `.LIB` files), place and wire with `add` / `connect` / `add_terminal`, and write with `save(output_path, overwrite=True)`.
-4. Reopen the saved file with `Circuit.open(output_path)` to assert components and nets. For live simulation verification, open a `Session(output_path)` and `Simulation(session)`, call `sim.start()`, verify `sim.status()` advances with zero error dialogs, then call `sim.stop()` and `session.close()`.
+4. Reopen the saved file with `Circuit.open(output_path)` to assert components and nets. For live simulation and visual verification, open a `Session(output_path)` and `Simulation(session)`, optionally capture a PNG via `session.screenshot(png_path, zoom_to_sheet=True, overwrite=True)` and inspect it to check wiring and label spacing, call `sim.start()` and verify `sim.status()` advances with zero error dialogs, then call `sim.stop()` and `session.close()`.
 5. Never overwrite official installed sample projects; always write to a separate working output path.

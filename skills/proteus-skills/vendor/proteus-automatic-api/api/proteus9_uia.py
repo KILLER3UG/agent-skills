@@ -40,16 +40,20 @@ $cond = New-Object System.Windows.Automation.PropertyCondition(
 )
 $wins = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $cond)
 $main = $null
+$fallbackMain = $null
 $dialogs = @()
 foreach ($w in $wins) {
     $cls = $w.Current.ClassName
     $nm = $w.Current.Name
     if ($cls -eq "Appln::FrameWindow" -and $nm -match "Proteus") {
         $main = $w
+    } elseif ($nm -match "Proteus" -and -not $fallbackMain) {
+        $fallbackMain = $w
     } elseif ($nm) {
         $dialogs += @{ name = $nm; cls = $cls }
     }
 }
+if (-not $main) { $main = $fallbackMain }
 if (-not $main) {
     @{ ok = $false; ready = $false; dialogs = $dialogs } | ConvertTo-Json -Compress
     exit 0
@@ -90,6 +94,70 @@ if ($Action -eq "status") {
     $btn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     Start-Sleep -Milliseconds 150
     (Get-StatusInfo $main) | ConvertTo-Json -Compress
+} elseif ($Action -eq "screenshot") {
+    Add-Type -AssemblyName System.Drawing
+    Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class WinCapture {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+}
+"@
+    $parts = $Arg1 -split "\|", 2
+    $outPath = $parts[0]
+    $doZoom = ($parts.Length -gt 1 -and $parts[1] -eq "1")
+    $hwnd = [IntPtr]$main.Current.NativeWindowHandle
+    if ([WinCapture]::IsIconic($hwnd)) {
+        [WinCapture]::ShowWindow($hwnd, 9) | Out-Null
+        Start-Sleep -Milliseconds 300
+    }
+    if ($doZoom) {
+        $zBtn = Find-ByTypeAndName $main ([System.Windows.Automation.ControlType]::Button) "Zoom To View Entire Sheet"
+        if ($zBtn -and $zBtn.Current.IsEnabled) {
+            try { $zBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() } catch {}
+            Start-Sleep -Milliseconds 350
+        }
+    }
+    $rect = New-Object WinCapture+RECT
+    if (-not [WinCapture]::GetWindowRect($hwnd, [ref]$rect)) {
+        @{ ok = $false; error = "GetWindowRect failed" } | ConvertTo-Json -Compress
+        exit 0
+    }
+    $w = [Math]::Max(1, $rect.Right - $rect.Left)
+    $h = [Math]::Max(1, $rect.Bottom - $rect.Top)
+    $bmp = New-Object System.Drawing.Bitmap($w, $h)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $hdc = $g.GetHdc()
+    $pwOk = [WinCapture]::PrintWindow($hwnd, $hdc, 2)
+    $g.ReleaseHdc($hdc)
+    $method = "PrintWindow"
+    # Verify not solid black; fall back to CopyFromScreen if needed
+    $nonBlack = $false
+    for ($sx = [int]($w * 0.25); $sx -lt [int]($w * 0.75); $sx += [Math]::Max(1, [int]($w / 10))) {
+        for ($sy = [int]($h * 0.25); $sy -lt [int]($h * 0.75); $sy += [Math]::Max(1, [int]($h / 10))) {
+            $px = $bmp.GetPixel($sx, $sy)
+            if (($px.R + $px.G + $px.B) -gt 15) { $nonBlack = $true; break }
+        }
+        if ($nonBlack) { break }
+    }
+    if (-not $pwOk -or -not $nonBlack) {
+        [WinCapture]::SetForegroundWindow($hwnd) | Out-Null
+        Start-Sleep -Milliseconds 250
+        $g.CopyFromScreen($rect.Left, $rect.Top, 0, 0, (New-Object System.Drawing.Size($w, $h)))
+        $method = "CopyFromScreen"
+    }
+    $g.Dispose()
+    $parent = Split-Path -Parent $outPath
+    if ($parent) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+    $bmp.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
+    $bmp.Dispose()
+    @{ ok = $true; path = $outPath; width = $w; height = $h; method = $method } | ConvertTo-Json -Compress
 } else {
     @{ ok = $false; error = "Unknown action: $Action" } | ConvertTo-Json -Compress
 }
@@ -119,3 +187,22 @@ def click_button(pid, name):
     if not result.get("ok"):
         raise RuntimeError(result.get("error", f"Failed to invoke UIA button {name!r}"))
     return result
+
+
+def screenshot(pid, destination, *, zoom_to_sheet=True, overwrite=False):
+    """Capture the Proteus window as a PNG image (optionally zooming to view entire sheet)."""
+    target = Path(destination).resolve()
+    if target.suffix.lower() != ".png":
+        raise ValueError("Screenshot destination must end with .png")
+    if target.exists() and not overwrite:
+        raise FileExistsError(target)
+    arg = f"{target}|{'1' if zoom_to_sheet else '0'}"
+    result = _run_uia(pid, "screenshot", arg, timeout=25)
+    if not result.get("ok"):
+        raise RuntimeError(result.get("error", "Screenshot capture failed"))
+    return {
+        "path": str(target),
+        "width": int(result["width"]),
+        "height": int(result["height"]),
+        "method": result.get("method", "unknown"),
+    }
