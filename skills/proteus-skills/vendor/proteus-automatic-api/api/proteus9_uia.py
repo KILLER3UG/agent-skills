@@ -77,7 +77,15 @@ function Get-StatusInfo($win) {
         $b = Find-ByTypeAndName $win ([System.Windows.Automation.ControlType]::Button) $bname
         if ($b) { $btns[$bname] = [bool]$b.Current.IsEnabled }
     }
-    return @{ ok = $true; ready = $true; title = $win.Current.Name; status_text = $statusText; buttons = $btns; dialogs = $dialogs }
+    $msgLabel = ""
+    $allBtns = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::Button
+    )))
+    foreach ($mb in $allBtns) {
+        if ($mb.Current.Name -match "Message") { $msgLabel = $mb.Current.Name; break }
+    }
+    return @{ ok = $true; ready = $true; title = $win.Current.Name; status_text = $statusText; message_label = $msgLabel; buttons = $btns; dialogs = $dialogs }
 }
 if ($Action -eq "status") {
     (Get-StatusInfo $main) | ConvertTo-Json -Compress
@@ -158,6 +166,64 @@ public static class WinCapture {
     $bmp.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
     $bmp.Dispose()
     @{ ok = $true; path = $outPath; width = $w; height = $h; method = $method } | ConvertTo-Json -Compress
+} elseif ($Action -eq "sim_log") {
+    $openedHere = $false
+    $logWin = Find-ByTypeAndName $main ([System.Windows.Automation.ControlType]::Window) "Simulation Log"
+    if (-not $logWin) {
+        $allBtns = $main.FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::Button
+        )))
+        $msgBtn = $null
+        foreach ($mb in $allBtns) {
+            if ($mb.Current.Name -match "Message") { $msgBtn = $mb; break }
+        }
+        if (-not $msgBtn) {
+            @{ ok = $false; error = "Simulation Log button not found" } | ConvertTo-Json -Compress
+            exit 0
+        }
+        $msgBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $openedHere = $true
+        for ($t = 0; $t -lt 20; $t++) {
+            Start-Sleep -Milliseconds 150
+            $logWin = Find-ByTypeAndName $main ([System.Windows.Automation.ControlType]::Window) "Simulation Log"
+            if ($logWin) { break }
+        }
+    }
+    if (-not $logWin) {
+        @{ ok = $false; error = "Simulation Log window did not open" } | ConvertTo-Json -Compress
+        exit 0
+    }
+    $tbl = Find-ByTypeAndName $logWin ([System.Windows.Automation.ControlType]::Table) "Log message table"
+    $rows = @()
+    if ($tbl) {
+        $items = $tbl.FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::DataItem
+        )))
+        $cells = @()
+        foreach ($it in $items) { $cells += [string]$it.Current.Name }
+        for ($i = 0; $i -lt $cells.Count; $i += 2) {
+            $msg = $cells[$i]
+            $ts = if ($i + 1 -lt $cells.Count) { $cells[$i + 1] } else { "" }
+            if ($ts -and $ts -ne "N/A") {
+                $rows += ($msg + " @" + $ts)
+            } elseif ($msg) {
+                $rows += $msg
+            }
+        }
+    }
+    if ($openedHere) {
+        try {
+            $wp = $logWin.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
+            $wp.Close()
+        } catch {
+            $closeBtn = Find-ByTypeAndName $logWin ([System.Windows.Automation.ControlType]::Button) "Close"
+            if ($closeBtn) { try { $closeBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() } catch {} }
+        }
+        Start-Sleep -Milliseconds 150
+    }
+    @{ ok = $true; lines = $rows; count = $rows.Count } | ConvertTo-Json -Compress
 } else {
     @{ ok = $false; error = "Unknown action: $Action" } | ConvertTo-Json -Compress
 }
@@ -206,3 +272,14 @@ def screenshot(pid, destination, *, zoom_to_sheet=True, overwrite=False):
         "height": int(result["height"]),
         "method": result.get("method", "unknown"),
     }
+
+
+def simulation_log(pid):
+    """Read Proteus 9's Simulation Log table via UIA without touching the clipboard."""
+    result = _run_uia(pid, "sim_log", timeout=20)
+    if not result.get("ok"):
+        raise RuntimeError(result.get("error", "Could not read Proteus 9 Simulation Log"))
+    lines = result.get("lines") or []
+    if isinstance(lines, str):
+        lines = [lines]
+    return "\n".join(lines)

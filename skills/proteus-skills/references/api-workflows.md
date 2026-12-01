@@ -151,14 +151,22 @@ try:
     print("Start:", sim.start())
     time.sleep(1.5)
     print("Running:", sim.status())
+    diag = sim.errors()
+    print("Error lines:", diag["messages"])
+    print("Log:\n", diag["log"])
+    shot = s.screenshot("proteus-output/sim_running.png", zoom_to_sheet=True, overwrite=True)
+    print("Screenshot:", shot)
     print("Paused:", sim.pause())
     print("Stopped:", sim.stop())
 finally:
     s.close()
 ```
 
-- On **Proteus 9 Professional**, `Session` and `Simulation` operate cleanly via Windows UI Automation (`proteus9_uia.py`), invoking the native `Run`, `Pause`, and `Stop` buttons and parsing the live simulation clock (`ANIMATING` / `PAUSED`) directly from the `StatusBar`.
-- On **Proteus 8.16 SP3**, `Simulation` additionally supports `sim.set_firmware("U1", firmware)`, `sim.run_for(seconds, tolerance_seconds=0.003)`, `sim.gpio_events(ref="U1", port=0, pin=5)`, `sim.log()`, and `sim.errors()`. Note that reading native simulation logs on 8.16 via `log()` / `gpio_events()` / `errors()` overwrites the Windows clipboard.
+- On **Proteus 9 Professional**, `Session` and `Simulation` operate cleanly via Windows UI Automation (`proteus9_uia.py`):
+  - `start()`, `pause()`, `stop()` invoke the native Animation toolbar buttons.
+  - `status()` reads the live simulation clock (`ANIMATING` / `PAUSED`) and the bottom-left `message_label` (e.g., `"2 Messages"`).
+  - `log()` and `errors()` read the UIA **`Log message table`** inside Proteus 9's `Simulation Log` window directly (without overwriting the Windows clipboard) and automatically close the log popup afterward so screenshots stay unobstructed.
+- On **Proteus 8.16 SP3**, `Simulation` additionally supports `sim.set_firmware("U1", firmware)`, `sim.run_for(seconds, tolerance_seconds=0.003)`, and `sim.gpio_events(ref="U1", port=0, pin=5)`. Note that reading native simulation logs on 8.16 via `log()` / `gpio_events()` / `errors()` overwrites the Windows clipboard.
 - When a template project contains embedded VSM Studio `FIRMWARE*` members, `Circuit(template_project=...).save(...)` strips them so old template firmware does not overwrite newly assigned firmware. `Circuit.open(path)` preserves existing `FIRMWARE*` members. To inspect or extract embedded binaries from an existing project, check `zipfile.ZipFile(project).namelist()` and call `extract_firmware(project, destination, member=...)`.
 
 ---
@@ -193,9 +201,9 @@ finally:
 
 ---
 
-## Circuit Screenshots
+## Circuit Screenshots (Required Deliverable)
 
-Capture what a schematic or live simulation looks like in Proteus as a PNG image without moving the mouse. On Proteus 9, `zoom_to_sheet=True` invokes the native **Zoom To View Entire Sheet** toolbar button before capturing via Windows `PrintWindow` (with automatic fallback if needed):
+Every completed Proteus schematic or simulation task **must** include a final PNG screenshot in the response to the user. Capture what the schematic or live simulation looks like in Proteus without moving the mouse. On Proteus 9, `zoom_to_sheet=True` invokes the native **Zoom To View Entire Sheet** toolbar button before capturing via Windows `PrintWindow` (with automatic fallback if needed):
 
 ```python
 from pathlib import Path
@@ -209,8 +217,8 @@ finally:
     s.close()
 ```
 
-- You can call `s.screenshot(...)` both before starting simulation (clean schematic view) and during/after `sim.start()` or `sim.pause()` (live animated state — e.g., LEDs lit, logic probe states).
-- After saving the PNG, inspect the image visually to catch overlapping component labels (`label_offsets`), cramped spacing, or stray wires before handing off the `.pdsprj`.
+- When verifying a working circuit, capture `s.screenshot(...)` **while `sim.start()` is active** (after `sim.errors()` closes the Simulation Log popup) so animated LEDs, current arrows, voltage dots, and voltmeter/probe readouts are clearly visible.
+- Visually inspect the PNG yourself to catch overlapping component labels (`label_offsets`), cramped spacing, or electrical issues, and always include the screenshot in your final reply to the user.
 
 ---
 

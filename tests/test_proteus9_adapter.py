@@ -159,6 +159,36 @@ class TestProteus9Adapter(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 proteus9_uia.screenshot(1234, existing, overwrite=False)
 
+    def test_proteus9_simulation_log_and_errors_filtering(self):
+        from unittest import mock
+        import simulation
+
+        class _FakeProc:
+            args = [str(Path(__file__))]
+            def poll(self):
+                return None
+
+        class _FakeSession:
+            pid = 4321
+            is_proteus9 = True
+            process = _FakeProc()
+            def _ready(self):
+                return {"hwnd": 1}
+            def _wait(self, fn, timeout=15):
+                return fn()
+
+        sim = simulation.Simulation(_FakeSession())
+        sample_log = (
+            "PROSPICE 9.00.00 (Build 40376)\n"
+            "Loaded netlist 'test.SDF'\n"
+            "[SPICE] ERROR: Singular matrix on node N001\n"
+        )
+        with mock.patch.object(proteus9_uia, "simulation_log", return_value=sample_log):
+            self.assertEqual(sim.log(), sample_log)
+            diag = sim.errors()
+            self.assertEqual(len(diag["messages"]), 1)
+            self.assertIn("Singular matrix", diag["messages"][0])
+
 
 if __name__ == "__main__":
     unittest.main()

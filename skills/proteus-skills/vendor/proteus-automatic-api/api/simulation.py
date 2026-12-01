@@ -200,7 +200,8 @@ class Simulation:
                 state, sim_s = "running", None
             else:
                 state, sim_s = "paused", None
-            return dict(state=state, simulation_seconds=sim_s, status_text=text, buttons=buttons)
+            return dict(state=state, simulation_seconds=sim_s, status_text=text,
+                        message_label=info.get("message_label", ""), buttons=buttons)
         menus = {row["path"]: row["enabled"] for row in native.menus(native.u.GetMenu(window["hwnd"]))}
         pause, stop = menus.get("Debug/Pause VSM Debugging"), menus.get("Debug/Stop VSM Debugging")
         if pause is None or stop is None:
@@ -470,11 +471,14 @@ class Simulation:
         return dict(firmware=info, part=actual)
 
     def log(self):
-        """Read the native Simulation Log as text; replaces system clipboard.
+        """Read the native Simulation Log as text.
 
-        The supported window is the floating Simulation Log. A VSM Studio dock
-        without a matching native window is rejected instead of reading stale data.
+        On Proteus 9 Professional, reads the UIA 'Log message table' directly without
+        touching the Windows clipboard. On Proteus 8.16, uses Copy All (replaces clipboard).
         """
+        if self._is_proteus9:
+            self.session._wait(self.session._ready)
+            return p9_uia.simulation_log(self.session.pid)
         session, u, k = self.session, native.u, native.k
         def log_window():
             rows = [row for row in native.windows(session.pid) if row["title"] == "Simulation Log"]
