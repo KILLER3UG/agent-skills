@@ -1,6 +1,6 @@
 ---
 name: handoff
-description: Write a handoff note (HANDOFF-<task>.md, never overwriting another session's note) so a fresh session can pick up exactly where this one stopped. Use when the user types /handoff, asks for a handoff/continuation note, or when a reminder says the 5-hour usage limit is at or above 98%, the weekly limit at or above 97%, the context window is nearly full (only if HANDOFF_CONTEXT_PCT is set), or a resumed/reopened chat is large enough that a new session is worth it. Also use proactively if get_usage shows the 5-hour limit at 98%+ or the weekly limit at 97%+, and when resuming work from a HANDOFF-*.md note (to restore its task list).
+description: Write a handoff note (HANDOFF-<task>.md, never overwriting another session's note) so a fresh session can pick up exactly where this one stopped. Use when the user types /handoff, asks for a handoff/continuation note, or when a reminder says the 5-hour usage limit is at or above 98%, the weekly limit at or above 97%, the context window is nearly full (only if HANDOFF_CONTEXT_PCT is set), or a resumed/reopened chat is large enough that a new session is worth it. Also use proactively if get_usage shows the 5-hour limit at 98%+ or the weekly limit at 97%+, and when resuming work from a HANDOFF-*.md note (to restore its task list, and to delete the note once all its tasks are done).
 ---
 
 # Handoff
@@ -44,7 +44,7 @@ The weights are API list-price ratios for each provider; how subscription usage 
    1. List what's there: every `HANDOFF*.md` in the working directory (e.g. `ls HANDOFF*.md` / `Get-ChildItem HANDOFF*.md`). The hook reminder also lists them and says which ones belong to this session.
    2. Name the file after the task: `HANDOFF-<task-slug>.md` (lowercase, hyphens, ≤ 40 chars, e.g. `HANDOFF-proteus-ic-fix.md`). Don't use a bare `HANDOFF.md` for new notes.
    3. If that name exists, **read it first**. Overwrite it only if its `Session:` line matches this session (you are refreshing your own note). Otherwise — a different session, a different task, or no `Session:` line — leave it alone and add a suffix: `HANDOFF-<task-slug>-2.md`, `-3`, ... until the name is free.
-   4. Never rename, move, merge into or delete another session's handoff.
+   4. Never rename, move, merge into or delete another session's handoff (the one exception: the note you resumed from, once its work is done; see [Resuming from a handoff note](#resuming-from-a-handoff-note)).
 4. **Write the note** with the template below. Keep it under ~80 lines. Use absolute paths. Fill in the `Session:` line with this session's id (the hook reminder gives it; otherwise use a short unique tag such as the date-time plus the task slug) so later you, and other sessions, can tell whose note it is.
 5. **Tell the user** in 2–4 lines: the exact file name and path, the usage % and reset time (if known), a clear recommendation to **start a new session rather than continue this one** (it re-sends this whole long conversation every turn, so continuing costs far more tokens), and the exact line to paste into the new session:
    `Read <working dir>\HANDOFF-<task-slug>.md, load its "Tasks" into your task list, and continue from "Next steps".`
@@ -89,6 +89,7 @@ When a new session is told to continue from a `HANDOFF-*.md` note:
 2. Ask the user anything listed under **Open questions** that blocks the first step; otherwise start on **Next steps** 1 right away.
 3. Don't write a new handoff or suggest yet another session just because this one gets long — only at the limits in [When this fires](#when-this-fires).
 4. If you later write your own handoff for the same work, it is a new note with your own `Session:` line (step 3) — don't edit the one you resumed from.
+5. **Delete the note when its work is done.** Once every task in the note's **Tasks** is actually finished (and verified where the note says how), nothing in **Open questions** is still waiting on the user, and nothing you were asked to add is left, delete the note you resumed from (e.g. `rm HANDOFF-<task-slug>.md` / `Remove-Item HANDOFF-<task-slug>.md`) and tell the user in one line which file you deleted. The same goes for a note this session wrote itself if the user kept working here and finished it. Delete only that one note — never another `HANDOFF*.md`, even if it looks finished. If anything is left, failed or was skipped, keep the note (or write your own, step 4) and say what remains.
 
 ## Rules
 
@@ -96,7 +97,7 @@ When a new session is told to continue from a `HANDOFF-*.md` note:
 - If nothing is left, say so explicitly (`- [x] all tasks done` and `Next steps: none`) so the next session doesn't hunt for work.
 - The note must be self-contained: the new session will not see this conversation, so include every decision and detail it needs.
 - No secrets, tokens or passwords in the file.
-- Never overwrite, rename or delete a handoff file another session wrote (see step 3).
+- Never overwrite, rename or delete a handoff file another session wrote (see step 3) — except the note you resumed from, which you delete once all its work is done (see [Resuming from a handoff note](#resuming-from-a-handoff-note)).
 - For study or tutoring sessions, record: subject, topic reached, which questions the user got wrong, and what to drill next.
 
 ## Automatic trigger setup
