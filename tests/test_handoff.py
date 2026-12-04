@@ -72,11 +72,11 @@ class TestHandoff(unittest.TestCase):
         self._record(99, 99, age_ms=handoff_check.STALE_MS + 1000)
         self.assertIsNone(handoff_check.check({"session_id": "s"}))
 
-    def _transcript(self, *contexts, sidechain_big=False):
+    def _transcript(self, *contexts, sidechain_big=False, ts="2000-01-01T00:00:00Z"):
         path = Path(self.tmp.name) / "t.jsonl"
         lines = [json.dumps({"type": "user", "message": {"content": "hi"}})]
         for c in contexts:
-            lines.append(json.dumps({"type": "assistant", "message": {"usage": {
+            lines.append(json.dumps({"type": "assistant", "timestamp": ts, "message": {"usage": {
                 "input_tokens": 2, "cache_creation_input_tokens": 1000, "cache_read_input_tokens": c - 1002}}}))
         if sidechain_big:
             lines.append(json.dumps({"isSidechain": True, "message": {"usage": {"input_tokens": 999999}}}))
@@ -123,6 +123,28 @@ class TestHandoff(unittest.TestCase):
         self.assertIsNone(handoff_check.check(ev, now_ms=now + 5 * 60_000))
         out = handoff_check.check(ev, now_ms=now + 3 * 3600_000)
         self.assertIn("came back", out["hookSpecificOutput"]["additionalContext"])
+
+    def test_scan_reports_cache_hit_rate(self):
+        m = handoff_check.scan_transcript(self._transcript(30_000, 120_000))
+        self.assertGreater(m["hit_rate"], 0.95)
+
+    def test_warm_cache_message_gives_breakeven(self):
+        now = int(time.time() * 1000)
+        ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now / 1000 - 30))
+        t = self._transcript(30_000, 120_000, ts=ts)
+        out = handoff_check.check({"session_id": "w", "transcript_path": t}, now_ms=now)
+        msg = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("cache hit rate", msg)
+        self.assertIn("pays off after", msg)
+        self.assertNotIn("expired", msg)
+
+    def test_cold_cache_message_after_gap(self):
+        t = self._transcript(30_000, 120_000)  # last turn long ago
+        out = handoff_check.check({"session_id": "k", "transcript_path": t,
+                                   "hook_event_name": "SessionStart", "source": "resume"})
+        msg = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("expired", msg)
+        self.assertIn("cheaper immediately", msg)
 
     def test_install_merge_and_uninstall(self):
         settings = {"hooks": {"PostToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "other"}]}]}}

@@ -13,6 +13,13 @@ Every turn re-sends the whole conversation so far, so a long session costs more 
 
 Don't assert this — **show the numbers**. The hook reminder quotes the measured context size (from the transcript's real token usage) and what this session started with; repeat them to the user, e.g. *"This chat is ~150k tokens and every message re-sends all of it; a new session from HANDOFF.md starts near ~33k, so each message costs about 5x less."* Without a hook, get the current size from `get_usage` (`context.tokensUsed`) when available. If a new session would not be at least ~2x cheaper (the chat is still small), don't push for a switch.
 
+**Prompt caching changes the size of the savings, not the direction.** Re-sent context is mostly *cache reads*, billed at ~0.1x a normal input token (cache writes ~1.25x). The hook measures the cache hit rate from the transcript (often 95-99%) and reports one of two cases:
+
+- **Warm cache (working steadily):** both this chat and a new one get cache reads, so the new one is still ~`current / fresh` times cheaper per message, but in absolute terms each message here is cheap. Switching costs a one-time cache write of the new session's start, so it pays off only after *N* more messages (`N = 1.25 x fresh / (0.1 x (current - fresh))`, often ~5-15). If only a few messages are left, finishing here is fine.
+- **Cold cache (resumed, or idle longer than the cache lifetime, ~5 min by default and 1 h on some plans):** the cache has expired, so the next message here re-writes the *whole* context at ~1.25x, about 12x the price of a warm message. A new session's first message writes far less, so switching is cheaper immediately. This is the strongest case for a new session, and it's exactly the "reopened old chat" situation.
+
+The weights are Anthropic API list-price ratios; how subscription usage limits weight cached tokens is not published, so present the result as an estimate.
+
 > **Automatic trigger (Claude Code):** run `python scripts/install_hooks.py` from this skill's folder once. It adds a status line that records plan usage and a hook that tells Claude to run this skill at 5-hour ≥ 95% or weekly ≥ 98%. See [Automatic trigger setup](#automatic-trigger-setup).
 
 ## When this fires
@@ -94,6 +101,6 @@ echo '{"rate_limits":{"five_hour":{"used_percentage":96},"seven_day":{"used_perc
 echo '{"session_id":"smoke","hook_event_name":"PostToolUse"}' | python scripts/handoff_check.py
 ```
 
-Thresholds (environment variables): `HANDOFF_THRESHOLD` (5-hour %, default 95), `HANDOFF_WEEKLY_THRESHOLD` (weekly %, default 98), `HANDOFF_CONTEXT_TOKENS` (default 100000), `HANDOFF_CONTEXT_RATIO` (default 2), `HANDOFF_CONTEXT_STEP` (default 50000), `HANDOFF_IDLE_MINUTES` (default 60).
+Thresholds (environment variables): `HANDOFF_THRESHOLD` (5-hour %, default 95), `HANDOFF_WEEKLY_THRESHOLD` (weekly %, default 98), `HANDOFF_CONTEXT_TOKENS` (default 100000), `HANDOFF_CONTEXT_RATIO` (default 2), `HANDOFF_CONTEXT_STEP` (default 50000), `HANDOFF_IDLE_MINUTES` (default 60), `HANDOFF_CACHE_TTL_MINUTES` (default 5; set 60 if your plan uses the 1-hour cache).
 
 Limits: the plan-usage check only knows what the status line saw, so it works where Claude Code renders a status line (the terminal CLI); elsewhere the skill falls back to Claude checking `get_usage` itself. The context-size check reads the transcript directly, so it works wherever Claude Code runs hooks. A hook can only remind — it can't open a new session for the user; the user still chooses.
