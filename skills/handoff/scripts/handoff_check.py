@@ -316,8 +316,8 @@ def context_hit(hook_input: dict, sess: dict, now_ms: int, m: dict | None = None
     )
 
 
-def existing_handoffs(cwd: str | None, session_id: str) -> list[str]:
-    """Describe HANDOFF*.md files in cwd and whether each belongs to this session."""
+def find_handoffs(cwd: str | None, session_id: str) -> list[tuple[str, str, bool]]:
+    """(file name, title, written by this session) for each HANDOFF*.md in cwd."""
     if not cwd:
         return []
     out = []
@@ -331,12 +331,34 @@ def existing_handoffs(cwd: str | None, session_id: str) -> list[str]:
         except OSError:
             continue
         title = next((ln.lstrip("# ").strip() for ln in head.splitlines() if ln.startswith("#")), "?")
-        if session_id and session_id in head:
-            owner = "THIS session's note: you may refresh it"
-        else:
-            owner = "another session or unknown: do NOT overwrite"
-        out.append(f"{f.name} ({title[:60]}; {owner})")
+        out.append((f.name, title[:60], bool(session_id and session_id in head)))
     return out
+
+
+def existing_handoffs(cwd: str | None, session_id: str) -> list[str]:
+    """Describe HANDOFF*.md files in cwd and whether each belongs to this session."""
+    return [
+        f"{name} ({title}; "
+        + ("THIS session's note: you may refresh it" if mine else "another session or unknown: do NOT overwrite")
+        + ")"
+        for name, title, mine in find_handoffs(cwd, session_id)
+    ]
+
+
+def own_note_guidance(hook_input: dict) -> str:
+    """If this session already wrote a note, reuse it instead of writing a new one."""
+    cwd = hook_input.get("cwd")
+    mine = [name for name, _, own in find_handoffs(cwd, hook_input.get("session_id") or "") if own]
+    if not mine:
+        return ""
+    path = str(Path(cwd) / mine[-1])
+    return (
+        f" This session already wrote {', '.join(mine)}. If nothing was done since it was written "
+        "(e.g. the chat was just resumed), do NOT rewrite it or re-read files: keep your reply "
+        "short, give the numbers, and hand the user this line to paste into a new session: "
+        f"Read {path}, load its \"Tasks\" into your task list, and continue from \"Next steps\". "
+        "Only refresh it if work happened after it was written."
+    )
 
 
 def file_guidance(hook_input: dict) -> str:
@@ -448,7 +470,7 @@ def check(hook_input: dict, now_ms: int | None = None) -> dict | None:
         "case say finishing here is fine). If the user's message is a quick question, answer it "
         "briefly first. If they explicitly choose to continue here, respect that and keep "
         "replies short."
-    ) + file_guidance(hook_input)
+    ) + own_note_guidance(hook_input) + file_guidance(hook_input)
     return {
         "hookSpecificOutput": {
             "hookEventName": hook_input.get("hook_event_name") or "PostToolUse",

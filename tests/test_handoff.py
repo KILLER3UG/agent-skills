@@ -258,6 +258,22 @@ class TestHandoff(unittest.TestCase):
         self.assertIn("HANDOFF.md (Handoff - other task; another session or unknown: do NOT overwrite)", msg)
         self.assertIn("HANDOFF-mine.md (Handoff - mine; THIS session's note", msg)
 
+    def test_resume_with_own_note_points_to_it(self):
+        cwd = Path(self.tmp.name) / "proj2"
+        cwd.mkdir()
+        (cwd / "HANDOFF-task.md").write_text("# Handoff - task\n_Session: me-9_\n")
+        (cwd / "HANDOFF-other.md").write_text("# Handoff - other\n_Session: someone_\n")
+        t = self._transcript(30_000, 120_000)
+        msg = self._ctx(handoff_check.check({"session_id": "me-9", "cwd": str(cwd), "transcript_path": t,
+                                             "hook_event_name": "SessionStart", "source": "resume"}))
+        self.assertIn("This session already wrote HANDOFF-task.md", msg)
+        self.assertIn(f"Read {cwd / 'HANDOFF-task.md'}, load its", msg)
+        self.assertNotIn("already wrote HANDOFF-other.md", msg)
+        # No note of its own: no reuse hint.
+        msg = self._ctx(handoff_check.check({"session_id": "x-1", "cwd": str(cwd), "transcript_path": t,
+                                             "hook_event_name": "SessionStart", "source": "resume"}))
+        self.assertNotIn("already wrote", msg)
+
     def _write(self, name, records):
         path = Path(self.tmp.name) / name
         path.write_text("\n".join(json.dumps(r) for r in records) + "\n")
