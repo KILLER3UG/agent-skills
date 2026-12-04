@@ -16,7 +16,10 @@ WEEKLY = float(os.environ.get("HANDOFF_WEEKLY_THRESHOLD", 98))
 
 
 def state_dir() -> Path:
-    return Path(os.environ.get("HANDOFF_STATE_DIR") or Path.home() / ".claude")
+    if os.environ.get("HANDOFF_STATE_DIR"):
+        return Path(os.environ["HANDOFF_STATE_DIR"])
+    claude = Path.home() / ".claude"
+    return claude if claude.is_dir() else Path.home() / ".handoff"
 
 
 def _num(window: dict, *keys: str) -> float | None:

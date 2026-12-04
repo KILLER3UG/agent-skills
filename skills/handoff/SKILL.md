@@ -1,6 +1,6 @@
 ---
 name: handoff
-description: Write a handoff note (HANDOFF.md) so a fresh session can pick up exactly where this one stopped. Use when the user types /handoff, asks for a handoff/continuation note, or when a reminder says the 5-hour usage limit is at or above 95% or the weekly limit is at or above 98%, or that this session's context is large (e.g. on resume or after a long break). Also use proactively during long tasks if get_usage shows the 5-hour limit at 95%+ or the weekly limit at 98%+.
+description: Write a handoff note (HANDOFF-<task>.md, never overwriting another session's note) so a fresh session can pick up exactly where this one stopped. Use when the user types /handoff, asks for a handoff/continuation note, or when a reminder says the 5-hour usage limit is at or above 95% or the weekly limit is at or above 98%, or that this session's context is large (e.g. on resume or after a long break). Also use proactively during long tasks if get_usage shows the 5-hour limit at 95%+ or the weekly limit at 98%+.
 ---
 
 # Handoff
@@ -9,9 +9,9 @@ Goal: before the 5-hour or weekly usage limit (or context window) runs out, leav
 
 ## Why a new session beats continuing this one
 
-Every turn re-sends the whole conversation so far, so a long session costs more tokens per message the longer it runs — the same question costs far more at turn 200 than at turn 5, and burns the remaining 5-hour/weekly budget fastest exactly when it is lowest. A fresh session that reads a ~80-line `HANDOFF.md` starts small and stays cheap. So after the handoff, **recommend switching to a new session instead of continuing here** — even after the limit resets, starting fresh from the note is cheaper than resuming this long conversation.
+Every turn re-sends the whole conversation so far, so a long session costs more tokens per message the longer it runs — the same question costs far more at turn 200 than at turn 5, and burns the remaining 5-hour/weekly budget fastest exactly when it is lowest. A fresh session that reads a ~80-line handoff note starts small and stays cheap. So after the handoff, **recommend switching to a new session instead of continuing here** — even after the limit resets, starting fresh from the note is cheaper than resuming this long conversation.
 
-Don't assert this — **show the numbers**. The hook reminder quotes the measured context size (from the transcript's real token usage) and what this session started with; repeat them to the user, e.g. *"This chat is ~150k tokens and every message re-sends all of it; a new session from HANDOFF.md starts near ~33k, so each message costs about 5x less."* Without a hook, get the current size from `get_usage` (`context.tokensUsed`) when available. If a new session would not be at least ~2x cheaper (the chat is still small), don't push for a switch.
+Don't assert this — **show the numbers**. The hook reminder quotes the measured context size (from the transcript's real token usage) and what this session started with; repeat them to the user, e.g. *"This chat is ~150k tokens and every message re-sends all of it; a new session from the handoff note starts near ~33k, so each message costs about 5x less."* Without a hook, get the current size from `get_usage` (`context.tokensUsed`) when available. If a new session would not be at least ~2x cheaper (the chat is still small), don't push for a switch.
 
 **Prompt caching changes the size of the savings, not the direction.** Re-sent context is mostly *cache reads*, billed at ~0.1x a normal input token (cache writes ~1.25x). The hook measures the cache hit rate from the transcript (often 95-99%) and reports one of two cases:
 
@@ -20,7 +20,7 @@ Don't assert this — **show the numbers**. The hook reminder quotes the measure
 
 The weights are Anthropic API list-price ratios; how subscription usage limits weight cached tokens is not published, so present the result as an estimate.
 
-> **Automatic trigger (Claude Code):** run `python scripts/install_hooks.py` from this skill's folder once. It adds a status line that records plan usage and a hook that tells Claude to run this skill at 5-hour ≥ 95% or weekly ≥ 98%. See [Automatic trigger setup](#automatic-trigger-setup).
+> **Automatic trigger (Claude Code, Codex CLI, Gemini CLI):** run `python scripts/install_hooks.py --target claude|codex|gemini` from this skill's folder once. It adds hooks that tell the model to run this skill at 5-hour ≥ 95%, weekly ≥ 98%, or when the chat has grown large or was reopened. In any other agent, the skill still works when you ask for it. See [Automatic trigger setup](#automatic-trigger-setup).
 
 ## When this fires
 
@@ -34,16 +34,21 @@ The weights are Anthropic API list-price ratios; how subscription usage limits w
 
 1. **Stop starting new work.** Finish only the single edit you are in the middle of, if it is one call away; otherwise leave it and record it.
 2. **Gather facts cheaply** — from the conversation itself, not by re-reading the codebase. At most one quick command if needed (e.g. `git status --short` in a git repo).
-3. **Write `HANDOFF.md` in the session's working directory** (overwrite an old one; if an old one exists and is about different work, rename it to `HANDOFF-<YYYY-MM-DD-HHMM>.md` first). Use the template below. Keep it under ~80 lines. Use absolute paths.
-4. **Tell the user** in 2–4 lines: where the file is, the usage % and reset time (if known), a clear recommendation to **start a new session rather than continue this one** (it re-sends this whole long conversation every turn, so continuing costs far more tokens), and the exact line to paste into the new session:
-   `Read HANDOFF.md in <working dir> and continue from "Next steps".`
-5. **Then stop.** Don't offer to keep working in this session. If the user insists on continuing here anyway, do so, but keep replies and tool output short.
+3. **Pick the file safely — look before you write.** Several sessions often share one working directory, and each may write a handoff. Never overwrite a note you didn't write in this session.
+   1. List what's there: every `HANDOFF*.md` in the working directory (e.g. `ls HANDOFF*.md` / `Get-ChildItem HANDOFF*.md`). The hook reminder also lists them and says which ones belong to this session.
+   2. Name the file after the task: `HANDOFF-<task-slug>.md` (lowercase, hyphens, ≤ 40 chars, e.g. `HANDOFF-proteus-ic-fix.md`). Don't use a bare `HANDOFF.md` for new notes.
+   3. If that name exists, **read it first**. Overwrite it only if its `Session:` line matches this session (you are refreshing your own note). Otherwise — a different session, a different task, or no `Session:` line — leave it alone and add a suffix: `HANDOFF-<task-slug>-2.md`, `-3`, ... until the name is free.
+   4. Never rename, move, merge into or delete another session's handoff.
+4. **Write the note** with the template below. Keep it under ~80 lines. Use absolute paths. Fill in the `Session:` line with this session's id (the hook reminder gives it; otherwise use a short unique tag such as the date-time plus the task slug) so later you, and other sessions, can tell whose note it is.
+5. **Tell the user** in 2–4 lines: the exact file name and path, the usage % and reset time (if known), a clear recommendation to **start a new session rather than continue this one** (it re-sends this whole long conversation every turn, so continuing costs far more tokens), and the exact line to paste into the new session:
+   `Read <working dir>\HANDOFF-<task-slug>.md and continue from "Next steps".`
+6. **Then stop.** Don't offer to keep working in this session. If the user insists on continuing here anyway, do so, but keep replies and tool output short.
 
 ## Template
 
 ```markdown
 # Handoff — <short task title>
-_Written: <date time> · Reason: <5-hour usage at NN% (resets HH:MM) | weekly usage at NN% (resets <day time>) | context full | user asked>_
+_Written: <date time> · Session: <session id or unique tag> · Reason: <5-hour usage at NN% (resets HH:MM) | weekly usage at NN% (resets <day time>) | context full | user asked>_
 
 ## Goal
 <What the user asked for, in their words where possible. 1–3 lines.>
@@ -75,32 +80,46 @@ _Written: <date time> · Reason: <5-hour usage at NN% (resets HH:MM) | weekly us
 - Facts only — never claim something was tested or finished if it wasn't.
 - The note must be self-contained: the new session will not see this conversation, so include every decision and detail it needs.
 - No secrets, tokens or passwords in the file.
+- Never overwrite, rename or delete a handoff file another session wrote (see step 3).
 - For study or tutoring sessions, record: subject, topic reached, which questions the user got wrong, and what to drill next.
 
 ## Automatic trigger setup
 
-Skills cannot watch usage on their own, so the automatic trigger uses two small Python (stdlib-only) scripts in `scripts/`:
+Skills can't watch usage on their own, so the automatic trigger is one stdlib-only Python hook, `scripts/handoff_check.py`, that works in three harnesses. All three send the same reply format (`hookSpecificOutput.additionalContext`), which adds the reminder to the model's context.
 
-| Script | Runs as | What it does |
-|---|---|---|
-| `usage_statusline.py` | Claude Code `statusLine` | Reads `rate_limits.five_hour` / `rate_limits.seven_day` from the status-line JSON, shows `5h: NN% \| wk: NN%`, and saves the numbers to `~/.claude/usage-state.json`. |
-| `handoff_check.py` | `SessionStart` + `UserPromptSubmit` + `PostToolUse` hooks | (1) Plan usage: at 5-hour ≥ 95% or weekly ≥ 98% (from that file; readings older than 10 min ignored) — once per session per window. (2) Context size, measured from the session transcript's real token usage (no status line needed): ≥ 100k **and** ≥ 2x what a fresh session starts with — fires on crossing, every +50k, on resume, and after a 60-min idle gap. The reminder quotes the measured numbers and tells Claude to write HANDOFF.md and recommend a new session. |
-| `install_hooks.py` | one-time setup | Merges the hooks and status line into `~/.claude/settings.json` (backs it up first; keeps an existing status line unless `--force-statusline`). |
+| Harness | Install | Hook events | Chat size from | Plan usage (5-hour / weekly) from |
+|---|---|---|---|---|
+| **Claude Code** | `python scripts/install_hooks.py --target claude` → `~/.claude/settings.json` | `SessionStart`, `UserPromptSubmit`, `PostToolUse` | transcript `message.usage` (`input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens`) | `scripts/usage_statusline.py` status line (`rate_limits.five_hour` / `seven_day`) → `~/.claude/usage-state.json` |
+| **OpenAI Codex CLI** | `python scripts/install_hooks.py --target codex` → `$CODEX_HOME/hooks.json` (default `~/.codex`), then trust it with `/hooks` in Codex | `SessionStart`, `UserPromptSubmit`, `PostToolUse` | rollout `token_count` events: `info.last_token_usage.input_tokens` (includes `cached_input_tokens`) | the same `token_count` events: `rate_limits.primary` / `secondary` (`used_percent`, `window_minutes`) — no status line needed |
+| **Google Gemini CLI** | `python scripts/install_hooks.py --target gemini` → `~/.gemini/settings.json` | `SessionStart`, `BeforeAgent`, `AfterTool` | chat records `tokens.input` (includes `tokens.cached`) | not available, so only the chat-size check runs |
+
+Other agents (Antigravity, Hermes, ...) can still use this skill when you ask for it ("make a handoff"); install it with the repo's `scripts/install_skills.py`.
+
+What the hook does:
+1. **Plan usage:** 5-hour ≥ 95% or weekly ≥ 98%. Fires once per session per usage window. Status-line readings older than 10 minutes are ignored.
+2. **Chat size:** at least 100k tokens **and** at least 2x what a fresh session starts with. Fires when it first crosses that line, every +50k after, when the chat is resumed, and when the user comes back after 60+ minutes. The reminder quotes the measured numbers and the cache hit rate, and says whether the cache is warm (reports after how many messages switching pays off) or cold (switching is cheaper right away).
+3. **Safe file names:** every reminder includes this session's id and lists the existing `HANDOFF*.md` files in the working directory, marked as this session's note (may refresh) or another session's (do not overwrite).
 
 ```bash
 # from the installed skill folder, e.g. ~/.claude/skills/handoff
-python scripts/install_hooks.py              # install
-python scripts/install_hooks.py --dry-run    # print the merged settings, change nothing
-python scripts/install_hooks.py --uninstall  # remove the hooks / status line it added
+python scripts/install_hooks.py --target claude              # or codex / gemini
+python scripts/install_hooks.py --target claude --dry-run    # print the merged settings, change nothing
+python scripts/install_hooks.py --target claude --uninstall  # remove what it added
 ```
 
-Smoke test (only writes `~/.claude/usage-state.json` and `~/.claude/handoff-fired.json`):
+The installer backs the settings file up first (`*.handoff-backup`), replaces only its own entries when re-run, and keeps an existing Claude Code status line unless you pass `--force-statusline`.
+
+Smoke test (writes only the small state files in `~/.claude`, or `~/.handoff` if there's no `~/.claude`):
 
 ```bash
 echo '{"rate_limits":{"five_hour":{"used_percentage":96},"seven_day":{"used_percentage":40}}}' | python scripts/usage_statusline.py
-echo '{"session_id":"smoke","hook_event_name":"PostToolUse"}' | python scripts/handoff_check.py
+echo '{"session_id":"smoke","hook_event_name":"PostToolUse","cwd":"."}' | python scripts/handoff_check.py
 ```
 
-Thresholds (environment variables): `HANDOFF_THRESHOLD` (5-hour %, default 95), `HANDOFF_WEEKLY_THRESHOLD` (weekly %, default 98), `HANDOFF_CONTEXT_TOKENS` (default 100000), `HANDOFF_CONTEXT_RATIO` (default 2), `HANDOFF_CONTEXT_STEP` (default 50000), `HANDOFF_IDLE_MINUTES` (default 60), `HANDOFF_CACHE_TTL_MINUTES` (default 5; set 60 if your plan uses the 1-hour cache).
+Settings (environment variables): `HANDOFF_THRESHOLD` (5-hour %, default 95), `HANDOFF_WEEKLY_THRESHOLD` (weekly %, default 98), `HANDOFF_CONTEXT_TOKENS` (default 100000), `HANDOFF_CONTEXT_RATIO` (default 2), `HANDOFF_CONTEXT_STEP` (default 50000), `HANDOFF_IDLE_MINUTES` (default 60), `HANDOFF_CACHE_TTL_MINUTES` (default 5; set 60 if your plan uses the 1-hour cache), `HANDOFF_STATE_DIR`.
 
-Limits: the plan-usage check only knows what the status line saw, so it works where Claude Code renders a status line (the terminal CLI); elsewhere the skill falls back to Claude checking `get_usage` itself. The context-size check reads the transcript directly, so it works wherever Claude Code runs hooks. A hook can only remind — it can't open a new session for the user; the user still chooses.
+Limits and assumptions:
+- A hook can only remind. It can't open a new session; the user decides.
+- Cache prices are estimates from public API price ratios: Claude reads ~0.1x, writes ~1.25x; Codex (OpenAI) cached input ~0.1x; Gemini cached input ~0.25x. How subscription limits count cached tokens isn't published.
+- The Codex and Gemini file formats come from their official docs and source code, but haven't been tested against a real Codex or Gemini install yet. If a format differs, the hook finds no data and stays silent; it doesn't crash.
+- In Claude Code, plan usage needs the status line, which may not run in every host (e.g. the desktop app). The chat-size check reads the transcript directly, so it works wherever hooks run.

@@ -12,7 +12,7 @@ Each skill is self-contained, cross-platform, and documented with exact commands
 |---|---|---|---|
 | `hermes-orchestrator` | Model-agnostic orchestrator workflow where your chosen orchestrator model plans, delegates, reviews, and verifies while Hermes Agent executes tasks. | `nous` / `tencent/hy4-flash:free` (configurable anytime) | [SKILL.md](./skills/hermes-orchestrator/SKILL.md) |
 | `proteus-skills` | Create, edit, and simulate real Proteus (`.pdsprj`) schematics and MCU circuits on Windows — extended with native **Proteus 9 Professional (x64/Qt5)** `v610` `.LIB`, `CDB v9` / `FILEVER="905"`, and UI Automation simulation support alongside Proteus 8.16. | Vendored `proteus-automatic-api` (Proteus 8.16 + Proteus 9) | [SKILL.md](./skills/proteus-skills/SKILL.md) |
-| `handoff` | Writes `HANDOFF.md` so a fresh session can resume exactly where the last one stopped; optional Claude Code status line + hook trigger it automatically at 5-hour usage ≥ 95% or weekly ≥ 98%. | Python stdlib (`scripts/install_hooks.py`) | [SKILL.md](./skills/handoff/SKILL.md) |
+| `handoff` | Writes `HANDOFF.md` so a fresh session can resume exactly where the last one stopped; optional hooks for Claude Code, Codex CLI and Gemini CLI trigger it automatically at 5-hour usage ≥ 95%, weekly ≥ 98%, or when a chat grows large or is reopened. Never overwrites another session's note. | Python stdlib (`scripts/install_hooks.py`) | [SKILL.md](./skills/handoff/SKILL.md) |
 
 ---
 

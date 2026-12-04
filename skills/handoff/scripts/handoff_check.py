@@ -1,8 +1,13 @@
-"""Claude Code hook (SessionStart + UserPromptSubmit + PostToolUse).
+"""Handoff hook for Claude Code, OpenAI Codex CLI and Google Gemini CLI.
 
-Tells Claude to run the handoff skill and recommend a NEW session when either:
+Events: SessionStart + UserPromptSubmit + PostToolUse (Claude Code, Codex) or
+SessionStart + BeforeAgent + AfterTool (Gemini CLI). All three accept the same
+reply: {"hookSpecificOutput": {"hookEventName": ..., "additionalContext": ...}}.
 
-1. Plan usage is near a limit (read from usage_statusline.py's state file):
+Tells the model to run the handoff skill and recommend a NEW session when either:
+
+1. Plan usage is near a limit: from usage_statusline.py's state file (Claude
+   Code) or from the rate_limits that Codex records in its rollout file:
    5-hour >= HANDOFF_THRESHOLD (95) or weekly >= HANDOFF_WEEKLY_THRESHOLD (98).
    Fires once per session per usage window.
 2. This session's context is large (measured from the transcript's real token
@@ -38,7 +43,14 @@ def _env(name: str, default: float) -> float:
 
 
 def state_dir() -> Path:
-    return Path(os.environ.get("HANDOFF_STATE_DIR") or Path.home() / ".claude")
+    if os.environ.get("HANDOFF_STATE_DIR"):
+        return Path(os.environ["HANDOFF_STATE_DIR"])
+    claude = Path.home() / ".claude"
+    return claude if claude.is_dir() else Path.home() / ".handoff"
+
+
+# Gemini CLI uses different names for the same moments.
+EVENT_ALIASES = {"BeforeAgent": "UserPromptSubmit", "AfterTool": "PostToolUse"}
 
 
 def fmt_reset(value, with_day: bool = False) -> str:
@@ -55,29 +67,66 @@ def fmt_reset(value, with_day: bool = False) -> str:
     return f" (resets {dt.strftime('%a %H:%M' if with_day else '%H:%M')})"
 
 
-# Relative price of input token kinds (Anthropic API list pricing, 5-minute cache):
-# a cache read costs ~0.1x a normal input token, a cache write ~1.25x.
-READ_W, WRITE_W = 0.1, 1.25
-_KEYS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+# Relative price of a cached-input read and a cache write vs. a normal input token,
+# per harness. Estimates from public API list prices: Anthropic reads ~0.1x and
+# writes ~1.25x (5-min cache); OpenAI cached input ~0.1x, no write premium;
+# Gemini implicit-cache reads ~0.25x, no write premium.
+WEIGHTS = {"claude": (0.1, 1.25), "codex": (0.1, 1.0), "gemini": (0.25, 1.0)}
+_CLAUDE_KEYS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+
+
+def _i(v) -> int:
+    try:
+        return int(v or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def _usage_entry(line: str) -> dict | None:
-    """Input-token usage of one main-thread transcript entry, or None."""
-    if '"usage"' not in line:
+    """Normalised input usage of one transcript line, or None.
+
+    Returns {harness, total, read, write, timestamp[, rate_limits]} where total is
+    everything sent as input that turn and read is the part served from cache.
+    """
+    if not any(k in line for k in ('"usage"', '"token_count"', '"tokens"')):
         return None
     try:
         entry = json.loads(line)
     except json.JSONDecodeError:
         return None
-    if entry.get("isSidechain"):  # subagent turns don't count toward this session
+    if not isinstance(entry, dict):
         return None
-    usage = (entry.get("message") or {}).get("usage") or {}
-    if not any(k in usage for k in _KEYS):
-        return None
-    u = {k: int(usage.get(k) or 0) for k in _KEYS}
-    u["total"] = sum(u[k] for k in _KEYS)
-    u["timestamp"] = entry.get("timestamp")
-    return u
+    ts = entry.get("timestamp")
+
+    # Claude Code: {"message": {"usage": {input_tokens, cache_*_input_tokens}}}
+    usage = (entry.get("message") or {}).get("usage") if isinstance(entry.get("message"), dict) else None
+    if isinstance(usage, dict) and any(k in usage for k in _CLAUDE_KEYS):
+        if entry.get("isSidechain"):  # subagent turns don't count toward this session
+            return None
+        read, write = _i(usage.get("cache_read_input_tokens")), _i(usage.get("cache_creation_input_tokens"))
+        return {"harness": "claude", "total": _i(usage.get("input_tokens")) + read + write,
+                "read": read, "write": write, "timestamp": ts}
+
+    # Codex rollout: {"type": "event_msg", "payload": {"type": "token_count",
+    #   "info": {"last_token_usage": {input_tokens, cached_input_tokens, ...}}, "rate_limits": {...}}}
+    payload = entry.get("payload") if isinstance(entry.get("payload"), dict) else entry
+    if payload.get("type") == "token_count":
+        last = ((payload.get("info") or {}).get("last_token_usage")) or {}
+        if not last:
+            return None
+        # OpenAI counts cached tokens inside input_tokens.
+        return {"harness": "codex", "total": _i(last.get("input_tokens")),
+                "read": _i(last.get("cached_input_tokens")),
+                "write": _i(last.get("cache_write_input_tokens")), "timestamp": ts,
+                "rate_limits": payload.get("rate_limits")}
+
+    # Gemini CLI chat record: {"type": "gemini", "tokens": {input, cached, output, ...}}
+    tokens = entry.get("tokens")
+    if isinstance(tokens, dict) and "input" in tokens:
+        # promptTokenCount (input) includes the cached part.
+        return {"harness": "gemini", "total": _i(tokens.get("input")),
+                "read": _i(tokens.get("cached")), "write": 0, "timestamp": ts}
+    return None
 
 
 def scan_transcript(transcript_path: str | None, tail_bytes: int = 2_000_000) -> dict | None:
@@ -100,16 +149,20 @@ def scan_transcript(transcript_path: str | None, tail_bytes: int = 2_000_000) ->
     except OSError:
         return None
     recent = []
+    rate_limits = None
     for line in reversed(tail):
         u = _usage_entry(line)
         if u is not None:
+            if rate_limits is None and u.get("rate_limits"):
+                rate_limits = u["rate_limits"]
             recent.append(u)
             if len(recent) >= 20:
                 break
     last = recent[0] if recent else first
     tot = sum(u["total"] for u in recent) or 1
-    hit = sum(u["cache_read_input_tokens"] for u in recent) / tot if recent else 0.0
-    return {"start": first["total"], "current": last["total"], "hit_rate": hit, "last_ts": last["timestamp"]}
+    hit = sum(u["read"] for u in recent) / tot if recent else 0.0
+    return {"harness": first["harness"], "start": first["total"], "current": last["total"],
+            "hit_rate": hit, "last_ts": last["timestamp"], "rate_limits": rate_limits}
 
 
 def context_tokens(transcript_path: str | None, tail_bytes: int = 2_000_000) -> tuple[int, int] | None:
@@ -136,33 +189,53 @@ def _load(path: Path) -> dict:
         return {}
 
 
-def usage_hits(seen: dict) -> list[str]:
-    s = _load(state_dir() / "usage-state.json")
-    if not s or time.time() * 1000 - s.get("updated", 0) > STALE_MS:
-        return []
+def _windows_from_codex(rate_limits) -> list[tuple]:
+    """(pct, label, reset, is_weekly) for each Codex rate-limit window."""
     out = []
-    p, w = s.get("fiveHourPct"), s.get("weeklyPct")
-    for pct, limit, key, label, reset, day in (
-        (p, _env("HANDOFF_THRESHOLD", 95), f"5h|{s.get('resetsAt')}", "5-hour", s.get("resetsAt"), False),
-        (w, _env("HANDOFF_WEEKLY_THRESHOLD", 98), f"wk|{s.get('weeklyResetsAt')}", "weekly", s.get("weeklyResetsAt"), True),
-    ):
+    if not isinstance(rate_limits, dict):
+        return out
+    for name in ("primary", "secondary"):
+        w = rate_limits.get(name)
+        if not isinstance(w, dict) or w.get("used_percent") is None:
+            continue
+        minutes = _i(w.get("window_minutes"))
+        weekly = minutes >= 24 * 60
+        label = "weekly" if weekly else (f"{round(minutes / 60)}-hour" if minutes else name)
+        out.append((float(w["used_percent"]), label, w.get("resets_at"), weekly))
+    return out
+
+
+def usage_hits(seen: dict, rate_limits=None) -> list[str]:
+    windows = _windows_from_codex(rate_limits)
+    if not windows:
+        s = _load(state_dir() / "usage-state.json")
+        if not s or time.time() * 1000 - s.get("updated", 0) > STALE_MS:
+            return []
+        windows = [(s.get("fiveHourPct"), "5-hour", s.get("resetsAt"), False),
+                   (s.get("weeklyPct"), "weekly", s.get("weeklyResetsAt"), True)]
+    out = []
+    for pct, label, reset, day in windows:
+        limit = _env("HANDOFF_WEEKLY_THRESHOLD", 98) if day else _env("HANDOFF_THRESHOLD", 95)
+        key = f"{'wk' if day else '5h' if label == '5-hour' else label}|{reset}"
         if pct is not None and pct >= limit and key not in seen:
             seen[key] = True
             out.append(f"{label} usage at {round(pct)}%{fmt_reset(reset, day)}")
     return out
 
 
-def context_hit(hook_input: dict, sess: dict, now_ms: int) -> str | None:
+def context_hit(hook_input: dict, sess: dict, now_ms: int, m: dict | None = None) -> str | None:
     limit = _env("HANDOFF_CONTEXT_TOKENS", 100_000)
     step = max(1.0, _env("HANDOFF_CONTEXT_STEP", 50_000))
     idle_ms = _env("HANDOFF_IDLE_MINUTES", 60) * 60_000
     event = hook_input.get("hook_event_name") or ""
+    event = EVENT_ALIASES.get(event, event)
 
     last_prompt = sess.get("lastPrompt")
     if event == "UserPromptSubmit":
         sess["lastPrompt"] = now_ms
 
-    m = scan_transcript(hook_input.get("transcript_path"))
+    if m is None:
+        m = scan_transcript(hook_input.get("transcript_path"))
     if not m:
         return None
     start, cur = m["start"], m["current"]
@@ -187,6 +260,7 @@ def context_hit(hook_input: dict, sess: dict, now_ms: int) -> str | None:
 
     ratio = cur / fresh if fresh else 0
     hit = m["hit_rate"]
+    READ_W, WRITE_W = WEIGHTS.get(m["harness"], WEIGHTS["claude"])
     ttl_ms = _env("HANDOFF_CACHE_TTL_MINUTES", 5) * 60_000
     last_ms = _ts_ms(m["last_ts"])
     gap_ms = now_ms - last_ms if last_ms else None
@@ -195,14 +269,14 @@ def context_hit(hook_input: dict, sess: dict, now_ms: int) -> str | None:
 
     head = (
         f"{reason}: its context is {_k(cur)} tokens and EVERY message re-sends all of it "
-        f"(it started at {_k(start)}); a new session from HANDOFF.md would start near {_k(fresh)}. "
+        f"(it started at {_k(start)}); a new session from a handoff note would start near {_k(fresh)}. "
         f"Measured cache hit rate over recent turns: {hit:.0%}"
     )
     if cold:
         gap = f" after {round(gap_ms / 60_000)} min idle" if gap_ms else ""
         return (
             f"{head}. The prompt cache has very likely expired{gap}, so the next message here "
-            f"re-writes all {_k(cur)} tokens at ~{WRITE_W}x input price (about "
+            f"pays for all {_k(cur)} tokens at ~{WRITE_W}x input price (about "
             f"{WRITE_W / READ_W:.0f}x a warm message), while a new session's first message writes "
             f"only {_k(fresh)}. Switching now is cheaper immediately (~{ratio:.1f}x) and stays "
             f"~{ratio:.1f}x cheaper per message after that"
@@ -217,6 +291,40 @@ def context_hit(hook_input: dict, sess: dict, now_ms: int) -> str | None:
     )
 
 
+def existing_handoffs(cwd: str | None, session_id: str) -> list[str]:
+    """Describe HANDOFF*.md files in cwd and whether each belongs to this session."""
+    if not cwd:
+        return []
+    out = []
+    try:
+        files = sorted(Path(cwd).glob("HANDOFF*.md"))[:10]
+    except OSError:
+        return []
+    for f in files:
+        try:
+            head = f.read_text(encoding="utf-8", errors="replace")[:600]
+        except OSError:
+            continue
+        title = next((ln.lstrip("# ").strip() for ln in head.splitlines() if ln.startswith("#")), "?")
+        if session_id and session_id in head:
+            owner = "THIS session's note: you may refresh it"
+        else:
+            owner = "another session or unknown: do NOT overwrite"
+        out.append(f"{f.name} ({title[:60]}; {owner})")
+    return out
+
+
+def file_guidance(hook_input: dict) -> str:
+    sid = hook_input.get("session_id") or ""
+    files = existing_handoffs(hook_input.get("cwd"), sid)
+    listing = "; ".join(files) if files else "none"
+    return (
+        f" Session id for the note's 'Session:' line: {sid or 'unknown - use a unique tag'}. "
+        f"Existing handoff files in {hook_input.get('cwd') or 'the working dir'}: {listing}. "
+        "Name yours HANDOFF-<task-slug>.md; if that name is taken by another session, add -2, -3, ..."
+    )
+
+
 def check(hook_input: dict, now_ms: int | None = None) -> dict | None:
     now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
     d = state_dir()
@@ -226,8 +334,9 @@ def check(hook_input: dict, now_ms: int | None = None) -> dict | None:
     sess = state.setdefault(sid, {})
     seen = sess.setdefault("seen", {})
 
-    reasons = usage_hits(seen)
-    ctx = context_hit(hook_input, sess, now_ms)
+    m = scan_transcript(hook_input.get("transcript_path"))
+    reasons = usage_hits(seen, (m or {}).get("rate_limits"))
+    ctx = context_hit(hook_input, sess, now_ms, m or {})
     if ctx:
         reasons.append(ctx)
     try:
@@ -239,12 +348,13 @@ def check(hook_input: dict, now_ms: int | None = None) -> dict | None:
         return None
 
     msg = "; ".join(reasons) + (
-        ". Before doing more work, run the handoff skill: write (or refresh) HANDOFF.md, then "
-        "recommend the user start a NEW session from it instead of continuing this one, quoting "
-        "these numbers (unless they show only a few messages are left, in which case say "
-        "finishing here is fine). If the user's message is a quick question, answer it briefly "
-        "first. If they explicitly choose to continue here, respect that and keep replies short."
-    )
+        ". Before doing more work, run the handoff skill: write (or refresh your own) handoff "
+        "note, then recommend the user start a NEW session from it instead of continuing this "
+        "one, quoting these numbers (unless they show only a few messages are left, in which "
+        "case say finishing here is fine). If the user's message is a quick question, answer it "
+        "briefly first. If they explicitly choose to continue here, respect that and keep "
+        "replies short."
+    ) + file_guidance(hook_input)
     return {
         "hookSpecificOutput": {
             "hookEventName": hook_input.get("hook_event_name") or "PostToolUse",

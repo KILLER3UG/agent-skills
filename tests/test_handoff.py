@@ -146,6 +146,61 @@ class TestHandoff(unittest.TestCase):
         self.assertIn("expired", msg)
         self.assertIn("cheaper immediately", msg)
 
+    def test_reminder_lists_existing_handoffs_with_owner(self):
+        cwd = Path(self.tmp.name) / "proj"
+        cwd.mkdir()
+        (cwd / "HANDOFF.md").write_text("# Handoff - other task\n_Session: someone-else_\n")
+        (cwd / "HANDOFF-mine.md").write_text("# Handoff - mine\n_Session: me-123_\n")
+        self._record(96, 10)
+        out = handoff_check.check({"session_id": "me-123", "cwd": str(cwd)})
+        msg = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Session id for the note's 'Session:' line: me-123", msg)
+        self.assertIn("HANDOFF.md (Handoff - other task; another session or unknown: do NOT overwrite)", msg)
+        self.assertIn("HANDOFF-mine.md (Handoff - mine; THIS session's note", msg)
+
+    def _write(self, name, records):
+        path = Path(self.tmp.name) / name
+        path.write_text("\n".join(json.dumps(r) for r in records) + "\n")
+        return str(path)
+
+    def test_codex_rollout_context_and_rate_limits(self):
+        def tc(inp, cached, five=10.0, week=10.0):
+            return {"timestamp": "2000-01-01T00:00:00Z", "type": "event_msg", "payload": {
+                "type": "token_count",
+                "info": {"last_token_usage": {"input_tokens": inp, "cached_input_tokens": cached}},
+                "rate_limits": {"primary": {"used_percent": five, "window_minutes": 300, "resets_at": 1796416200},
+                                "secondary": {"used_percent": week, "window_minutes": 10080, "resets_at": 1796551200}}}}
+        t = self._write("rollout.jsonl", [{"type": "session_meta", "payload": {}}, tc(20_000, 0), tc(120_000, 118_000, five=96)])
+        m = handoff_check.scan_transcript(t)
+        self.assertEqual((m["harness"], m["start"], m["current"]), ("codex", 20_000, 120_000))
+        out = handoff_check.check({"session_id": "cx", "transcript_path": t,
+                                   "hook_event_name": "UserPromptSubmit"})
+        msg = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("5-hour usage at 96%", msg)
+        self.assertIn("~120k", msg)
+
+    def test_gemini_chat_record_and_event_alias(self):
+        rec = lambda inp, cached: {"type": "gemini", "timestamp": "2000-01-01T00:00:00Z",
+                                   "tokens": {"input": inp, "cached": cached, "output": 50}}
+        t = self._write("chat.jsonl", [{"type": "user", "content": "hi"}, rec(15_000, 0), rec(110_000, 100_000)])
+        m = handoff_check.scan_transcript(t)
+        self.assertEqual((m["harness"], m["start"], m["current"]), ("gemini", 15_000, 110_000))
+        now = int(time.time() * 1000)
+        ev = {"session_id": "g", "transcript_path": t, "hook_event_name": "BeforeAgent"}
+        handoff_check.check(ev, now_ms=now)
+        out = handoff_check.check(ev, now_ms=now + 2 * 3600_000)  # BeforeAgent acts like UserPromptSubmit
+        self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "BeforeAgent")
+        self.assertIn("came back", out["hookSpecificOutput"]["additionalContext"])
+
+    def test_install_codex_and_gemini_targets(self):
+        cx, _ = install_hooks.merge({}, python="python", target="codex")
+        self.assertEqual(sorted(cx["hooks"]), ["PostToolUse", "SessionStart", "UserPromptSubmit"])
+        self.assertNotIn("statusLine", cx)
+        gm, _ = install_hooks.merge({"ui": {"theme": "x"}}, python="python", target="gemini")
+        self.assertEqual(sorted(gm["hooks"]), ["AfterTool", "BeforeAgent", "SessionStart"])
+        self.assertEqual(gm["hooks"]["BeforeAgent"][0]["hooks"][0]["timeout"], 10000)
+        self.assertEqual(install_hooks.unmerge(gm), {"ui": {"theme": "x"}, "hooks": {}})
+
     def test_install_merge_and_uninstall(self):
         settings = {"hooks": {"PostToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "other"}]}]}}
         merged, notes = install_hooks.merge(json.loads(json.dumps(settings)), python="python")
