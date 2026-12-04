@@ -261,7 +261,7 @@ def screenshot(pid, destination, *, zoom_to_sheet=True, overwrite=False):
     if target.suffix.lower() != ".png":
         raise ValueError("Screenshot destination must end with .png")
     if target.exists() and not overwrite:
-        raise FileExistsError(target)
+        raise FileExistsError(f"{target} exists; pass overwrite=True to replace it")
     arg = f"{target}|{'1' if zoom_to_sheet else '0'}"
     result = _run_uia(pid, "screenshot", arg, timeout=25)
     if not result.get("ok"):

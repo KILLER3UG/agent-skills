@@ -53,8 +53,11 @@ def _cdb_entity_table_offset(data):
     if _is_v9_cdb(data):
         _need(bytes(data[:22]) == struct.pack("<4I", 9, 1, 1, 0) + b"\x04\x00ROOT",
               "Requires the verified v9 ROOT sheet header")
-        _, _, title_end = _lp(data, 51, width=2)
-        offset = title_end + 30
+        # The v9 sheet title is a u16-length string at offset 73 ("" in the Rescap template,
+        # "Master Sheet" in projects saved by Proteus itself), followed by 8 fixed bytes.
+        # (Earlier code read it at 51 (+30), which only worked for empty titles.)
+        _, _, title_end = _lp(data, 73, width=2)
+        offset = title_end + 8
         _need(offset + 4 <= len(data), "Truncated v9 CDB sheet header")
         return offset
     _need(bytes(data[:21]) == struct.pack("<4I", 7, 1, 1, 0) + b"\x04ROOT",
@@ -131,10 +134,44 @@ def _dsn_component(data, offset, v9=False):
             "instance_id": instance_id, "dsn_record_start": offset}
 
 
+_PROPERTY_KEY = re.compile(r"^(\s*\{?)([^=\s{}]+)(=)")
+
+
+def element_property_lines(text, letters, per_element):
+    """An element's property lines as stored in its package record: per-element keys get the
+    element suffix (INIT=0 on U3:B -> INIT_B=0); shared keys are unchanged."""
+    lines = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        match = _PROPERTY_KEY.match(line)
+        if match and match.group(2) in per_element:
+            line = _PROPERTY_KEY.sub(lambda m: m.group(1) + m.group(2) + "_" + letters + m.group(3), line, 1)
+        lines.append(line)
+    return lines
+
+
+def _element_properties_match(element_text, package_text, letters):
+    """True if every line of an element's DSN properties is in its package's CDB record,
+    either verbatim (shared) or with the element suffix (per-element, e.g. INIT_A)."""
+    package = {line.strip() for line in package_text.splitlines() if line.strip()}
+    for line in element_text.splitlines():
+        if not line.strip() or line.strip() in package:
+            continue
+        match = _PROPERTY_KEY.match(line)
+        if not match:
+            return False
+        suffixed = element_property_lines(line, letters, {match.group(2)})[0].strip()
+        if suffixed not in package:
+            return False
+    return True
+
+
 def _cdb_component(data, offset, v9=False):
     _need(offset + 20 <= len(data), "Truncated CDB component")
     instance_id, sheet, a, b, c = struct.unpack_from("<5I", data, offset)
-    _need(instance_id > 0 and sheet == 1 and (a, b, c) == (0, 0, 0),
+    # The last header word is 1 on some Proteus-saved active parts (an SW-SPST); preserved as "flag".
+    _need(instance_id > 0 and sheet == 1 and (a, b) == (0, 0) and c in (0, 1),
           "Unsupported CDB component header")
     end = offset + 20
     fields = []
@@ -155,7 +192,7 @@ def _cdb_component(data, offset, v9=False):
         raise UnsupportedFormat("Non-ASCII CDB properties") from exc
     return {"instance_id": instance_id, "ref": fields[0], "value": fields[1],
             "device": fields[2], "package": fields[3], "properties_raw": props,
-            "value_span": spans[1]}, end + length
+            "value_span": spans[1], "flag": c}, end + length
 
 
 class Project:
@@ -189,17 +226,26 @@ class Project:
             try:
                 item = _dsn_component(dsn, match.start(), v9=v9)
                 ref, value, device, props = (f["text"] for f in item["fields"])
-                _need(re.fullmatch(r"[A-Z][A-Z0-9_+?\-]*[0-9][A-Z0-9_+?\-]*", ref), "Not a reference")
+                # Multi-element packages (74LS00 gates) are placed as U2:A..U2:D; each
+                # element shares one CDB component record stored under the base ref "U2".
+                _need(re.fullmatch(r"[A-Z][A-Z0-9_+?\-]*[0-9][A-Z0-9_+?\-]*(?::[A-Z]{1,2})?", ref),
+                      "Not a reference")
+                base = ref.split(":", 1)[0]
                 if v9:
-                    needle = b"".join(struct.pack("<H", len(s)) + s.encode("ascii") for s in (ref, value, device))
+                    needle = b"".join(struct.pack("<H", len(s)) + s.encode("ascii") for s in (base, value, device))
                 else:
-                    needle = b"".join(bytes([len(s)]) + s.encode("ascii") for s in (ref, value, device))
+                    needle = b"".join(bytes([len(s)]) + s.encode("ascii") for s in (base, value, device))
                 found = cdb.find(needle)
                 _need(found >= 24 and cdb.find(needle, found + 1) < 0, "Ambiguous/missing CDB component")
                 found -= 20
                 other, _ = _cdb_component(cdb, found, v9=v9)
-                _need((ref, value, device, props) == (other["ref"], other["value"],
-                      other["device"], other["properties_raw"]), "DSN/CDB fields disagree")
+                if base != ref:  # element: per-element properties are suffixed in the package record
+                    _need((base, value, device) == (other["ref"], other["value"], other["device"])
+                          and _element_properties_match(props, other["properties_raw"], ref.split(":", 1)[1]),
+                          "DSN/CDB fields disagree")
+                else:
+                    _need((base, value, device, props) == (other["ref"], other["value"],
+                          other["device"], other["properties_raw"]), "DSN/CDB fields disagree")
                 item["cdb_offset"] = found
                 item["cdb"] = other
                 candidates.append(item)
@@ -221,11 +267,13 @@ class Project:
             record, end = _cdb_component(cdb, end, v9=v9)
             records.append(record)
         _need(bytes(cdb[end:]) == b"\0" * 4, "Unexpected data after CDB component table")
-        _need(len(candidates) == count, "Not all CDB components have supported DSN records")
+        _need(len({item["cdb_offset"] for item in candidates}) == count,
+              "Not all CDB components have supported DSN records")
         _need({r["instance_id"] for r in records} == {r["cdb"]["instance_id"] for r in candidates},
               "DSN/CDB instance sets disagree")
-        self._components = {item["cdb"]["ref"]: item for item in candidates}
-        _need(len(self._components) == count, "Duplicate component references")
+        # Keyed by the placed reference (U2:A), not the shared package record (U2).
+        self._components = {item["fields"][0]["text"]: item for item in candidates}
+        _need(len(self._components) == len(candidates), "Duplicate component references")
 
     def components(self):
         result = []

@@ -97,7 +97,7 @@ def _overlap(first, second):
 
 def _junction_net(endpoints, requests, preserve_geometry, v9=False):
     _need(all(request["points"] is None for request in requests),
-          "Explicit point routes are not supported for a multi-pin net")
+          "Explicit point routes are not supported for a multi-pin net; give the layout with Circuit.connect_net(pins, junctions=..., paths=..., links=...)")
     layouts = [request["layout"] for request in requests if request["layout"] is not None]
     _need(not layouts or all(layout == layouts[0] for layout in layouts), "Conflicting layouts for one net")
     layout = layouts[0] if layouts else None
@@ -131,7 +131,8 @@ def _junction_net(endpoints, requests, preserve_geometry, v9=False):
                 return _junction_records(endpoints, requests, positions, paths, links, {}, preserve_geometry, v9=v9)
             except ValueError as exc:
                 failures.append(str(exc))
-        _need(False, "No simple junction bus fits this layout: " + "; ".join(failures))
+        _need(False, "No simple junction bus fits this layout: " + "; ".join(failures)
+          + "; give the layout with Circuit.connect_net(pins, junctions=..., paths=..., links=...)")
     return _junction_records(endpoints, requests, positions, paths, links, (layout or {}).get("labels", {}), preserve_geometry, v9=v9)
 
 

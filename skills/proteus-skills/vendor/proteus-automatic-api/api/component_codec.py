@@ -13,7 +13,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from zipfile import ZipFile
 
-from proteus_project import Project, UnsupportedFormat, _cdb_entity_table_offset, _is_v9_cdb, _lp, _need, _text
+from proteus_project import (Project, UnsupportedFormat, _PROPERTY_KEY, _cdb_entity_table_offset, _is_v9_cdb,
+                             _lp, _need, _text, element_property_lines)
 from pin_geometry import symbol_pins, transform
 from net_edit import invalidate_routes
 
@@ -60,6 +61,62 @@ def _enc(value, width=1):
     raise UnsupportedFormat(f"Unsupported string width: {width}")
 
 
+# A reference, optionally with a package element suffix: R1, U2, U2:A, U7:AB.
+REF_PATTERN = r"[A-Z][A-Z0-9_]*[0-9][A-Z0-9_]*(?::[A-Z]{1,2})?"
+
+
+def _split_ref(ref):
+    """'U2:C' -> ('U2', 2); 'R1' -> ('R1', None). Letters count A=0..Z=25, AA=26..."""
+    base, _, letters = ref.partition(":")
+    if not letters:
+        return base, None
+    index = 0
+    for char in letters:
+        index = index * 26 + (ord(char) - 64)
+    return base, index - 1
+
+
+def _element_letters(index):
+    letters = ""
+    index += 1
+    while index:
+        index, rest = divmod(index - 1, 26)
+        letters = chr(65 + rest) + letters
+    return letters
+
+
+def _element_table(pinout, names):
+    """Per-element [(logical, pad)] lists in the given symbol pin-name order."""
+    _need(set(pinout["pins"]) == set(names),
+          f"Pinout {pinout['name']} pins {sorted(pinout['pins'])} do not match symbol pins {sorted(names)}")
+    return [[(name, pinout["pins"][name][element]) for name in names]
+            for element in range(pinout["elements"])]
+
+
+def _definition_entry(name, timestamp, body, v9):
+    """Encode one embedded-definition group entry (device, graphic or [pinout])."""
+    if v9:
+        return _enc(name, 2) + struct.pack("<I", timestamp) + bytes(9) + body
+    return _short(name) + struct.pack("<I", timestamp) + body
+
+
+def _embedded_elements(dsn, device, names):
+    """Resolve an embedded device's separate [PINOUT] record to (element pin table, per-element
+    property keys), or None."""
+    from device_library import definition_groups, describe_definition, parse_pinout_record, properties_dict
+    devices = definition_groups(dsn)["devices"]
+    if device not in devices:
+        return None
+    metadata = describe_definition({"name": device}, devices[device]["body"])
+    pinout = properties_dict(metadata["sections"].get("DEVICE", [])).get("PINOUT")
+    if not pinout or f"[{pinout}]" not in devices:
+        return None
+    decoded = parse_pinout_record(devices[f"[{pinout}]"]["body"])
+    if decoded["elements"] < 2:
+        return None
+    return _element_table(decoded, names), _per_element_keys(metadata["sections"])
+
+
 def _entities(data):
     """Read the observed v7 or v9 root entity table, retaining pin order and numbers."""
     v9 = _is_v9_cdb(data)
@@ -85,7 +142,12 @@ def _entities(data):
         pos += 12
         # Native ADI property edits change this auxiliary tail word from -1 to
         # 0 on the edited entity. Both exact forms have passed native roundtrips.
-        _need(kind == 2 and zero == a == 0 and b in (0xFFFFFFFF, 0), "Unknown entity layout")
+        # kind 1 = written by Proteus itself, kind 2 = written by this API; both load natively.
+        # Multi-element parts (U2:C) carry their element index in the tail word and share
+        # their package's component record (property_index).
+        element = _split_ref(ref)[1]
+        _need(kind in (1, 2) and zero == a == 0
+              and (b in (0xFFFFFFFF, 0) or (element is not None and b == element)), "Unknown entity layout")
         records[ref] = {"index": index, "object_id": object_id,
                         "property_index": property_index, "pins": pins, "auxiliary": b}
     expected_bridge = (bytes.fromhex("010000000100000000000001000000") if v9
@@ -101,7 +163,9 @@ def _value_properties(properties, value):
                   lambda match: match.group(1) + value + match.group(2), properties)
 
 
-def _render_component(template, ref, value, x, y, index, v9=False):
+def _render_component(template, ref, value, x, y, index, v9=False, package_index=None):
+    """Render one placed object. package_index = CDB component id shared by all elements of
+    one package (U2:A..U2:D -> one "U2" record); defaults to this object's own index."""
     dx, dy = x - template["x"], y - template["y"]
     actual_properties = _value_properties(template["properties"], value)
     if v9:
@@ -136,14 +200,43 @@ def _render_component(template, ref, value, x, y, index, v9=False):
     entity = struct.pack("<4I", index, 2, 0, index) + _enc(ref, sw)
     entity += struct.pack("<I", len(template["pins"]))
     entity += b"".join(_enc(name, sw) + _enc(number, sw) for name, number in template["pins"])
-    auxiliary = template.get("entity_auxiliary", 0xFFFFFFFF)
-    _need(auxiliary in (0xFFFFFFFF, 0), "Unknown entity auxiliary word")
-    entity += struct.pack("<3I", 0, index, auxiliary)
-    props = actual_properties.encode("ascii") + b"\0"
-    component = struct.pack("<5I", index, 1, 0, 0, 0)
-    component += b"".join(_enc(text, sw) for text in (ref, value, template["device"], template["package"]))
-    component += struct.pack("<I", len(props) + 4) + props
+    base, element = _split_ref(ref)
+    package_index = index if package_index is None else package_index
+    if element is None:
+        auxiliary = template.get("entity_auxiliary", 0xFFFFFFFF)
+        _need(auxiliary in (0xFFFFFFFF, 0), "Unknown entity auxiliary word")
+    else:
+        auxiliary = element  # native: element index (U2:A=0, U2:B=1, ...)
+    entity += struct.pack("<3I", 0, package_index, auxiliary)
+    component = _component_record(template, package_index, base, value, actual_properties, v9)
     return bytes(result), entity, component
+
+
+def _component_record(template, package_index, base, value, properties, v9):
+    """One CDB component (property) record: header, ref/value/device/package, properties."""
+    sw = 2 if v9 else 1
+    props = properties.encode("ascii") + b"\0"
+    component = struct.pack("<5I", package_index, 1, 0, 0, template.get("component_flag", 0))
+    component += b"".join(_enc(text, sw) for text in (base, value, template["device"], template["package"]))
+    return component + struct.pack("<I", len(props) + 4) + props
+
+
+def _is_element_line(line, keys):
+    """True for a suffixed per-element property line such as INIT_B=1 (keys = {"INIT"})."""
+    match = _PROPERTY_KEY.match(line)
+    suffixed = re.fullmatch(r"(.+)_[A-Z]{1,2}", match.group(2)) if match else None
+    return bool(suffixed) and suffixed.group(1) in keys
+
+
+def _per_element_keys(sections):
+    """Properties Proteus keeps per element (stored as KEY_A, KEY_B in the package record):
+    user-editable PROPDEFS such as a flip-flop's INIT. READONLY/HIDDEN/PACKAGE ones are shared."""
+    keys = set()
+    for line in sections.get("PROPDEFS", []):
+        match = re.fullmatch(r"\{?([^=\s{}]+)=(.*?)\}?", line.strip())
+        if match and not re.search(r"READONLY|HIDDEN|(^|,)\s*PACKAGE\s*(,|$)", match.group(2)):
+            keys.add(match.group(1))
+    return sorted(keys)
 
 
 def template_from_component(project, ref):
@@ -166,7 +259,10 @@ def template_from_component(project, ref):
         tails.append(bytes(project._dsn[field["span"][1]:end]))
     pos = item["xy_offset"]
     instance = bytes(project._dsn[pos:pos + 25 + 4 * item["pin_count"]])
-    _need(instance[16:25] == b"\0" * 9, "Unknown instance flags")
+    # Proteus 9 (FILEVER 907) sets 0x10 in byte 20 of every active part (button, switch, LED,
+    # motor) it saves; API-built parts have 0. Both open and simulate, so keep the byte as is.
+    _need(instance[16:20] == b"\0" * 4 and instance[20] in (0, 0x10) and instance[21:25] == b"\0" * 4,
+          "Unknown instance flags")
     x, y, rotation = struct.unpack_from("<iiI", instance)
     geometry = symbol_pins(project._dsn, item["symbol"])
     offsets = {pin["name"]: transform(pin["tip"], rotation) for pin in geometry}
@@ -176,12 +272,23 @@ def template_from_component(project, ref):
         _need((dx == 0) != (dy == 0), "Requires a nonzero orthogonal pin direction")
         directions[pin["name"]] = ((dx > 0) - (dx < 0), (dy > 0) - (dy < 0))
     _need(set(offsets) == {name for name, _ in entity["pins"]}, "Pin geometry/entity names disagree")
-    return {"device": item["fields"][2]["text"], "symbol": item["symbol"],
+    element = _split_ref(ref)[1]
+    extra = {}
+    if element is not None:
+        # Element pins come from the embedded [PINOUT] record so that other elements of the
+        # same device (U2:B, a new U4:A) get their own pads, not this element's.
+        found = _embedded_elements(project._dsn, item["symbol"], [name for name, _ in entity["pins"]])
+        _need(found is None or found[0][element] == entity["pins"],
+              f"{ref}: entity pins disagree with the embedded pinout")
+        extra = ({"elements": found[0], "element_properties": found[1]} if found
+                 else {"element": element, "element_properties": []})
+    return {**extra, "device": item["fields"][2]["text"], "symbol": item["symbol"],
             "record_tag": project._dsn[item['dsn_record_start'] - 1],
             "text_tails": tails, "instance": instance, "pins": entity["pins"],
             "x": x, "y": y, "properties": item["fields"][3]["text"],
             "package": item["cdb"]["package"], "pin_offsets": offsets, "pin_directions": directions,
-            "entity_auxiliary": entity["auxiliary"],
+            "entity_auxiliary": entity["auxiliary"] if element is None else 0xFFFFFFFF,
+            "component_flag": item["cdb"].get("flag", 0),
             "show_properties": bool(item["fields"][3].get("display_text", item["fields"][3]["text"]))}
 
 
@@ -195,7 +302,7 @@ class Circuit:
         self._dsn = self._members["ROOT.DSN"]
         self._cdb = self._members["ROOT.CDB"]
         metadata = ET.fromstring(self._members["PROJECT.XML"])
-        _need(metadata.find("TIMESTAMP").get("FILEVER") in ("840", "847", "905"), "Requires the verified FILEVER 840/847/905 template layout")
+        _need(metadata.find("TIMESTAMP").get("FILEVER") in ("840", "847", "905", "907"), "Requires the verified FILEVER 840/847/905/907 template layout")
         circuits = [match.start() for match in re.finditer(b"ISIS CIRCUIT FILE\x1a\0", self._dsn)]
         _need(len(circuits) == 2, "Requires one user sheet and one default sheet")
         self._root, self._default = circuits
@@ -281,6 +388,28 @@ class Circuit:
             else:
                 device_entry = _short(metadata["name"]) + struct.pack("<I", entry["timestamp"]) + body
         _need(metadata["pin_parse_status"] == "parsed", metadata["pin_parse_status"])
+        # Logic ICs (74LS00, 74LS76, ...) keep their package pin map in a separate library
+        # record "[<PINOUT>]" referenced by {*DEVICE} PINOUT=. Proteus embeds that record in the
+        # project's device group; without it gates get symbol pins 1/2/3 and ARES crashes.
+        from device_library import parse_pinout_record, properties_dict
+        pinout_name = properties_dict(metadata["sections"].get("DEVICE", [])).get("PINOUT")
+        pinout = pinout_record = None
+        if pinout_name and not metadata["pinouts"]:
+            key = f"[{pinout_name}]"
+            if donor_definitions is not None:
+                _need(key in donor_definitions["devices"], f"Donor project lacks the pinout record {key}")
+                record = donor_definitions["devices"][key]
+                width = 2 if donor_definitions.get("version") == 9 else 1
+                record_ts = struct.unpack_from("<I", record["entry"], width + len(key))[0]
+                record_body = record["body"]
+            else:
+                found = catalogue.pinout(pinout_name, entry["library"])
+                _need(found is not None, f"Missing library pinout record {key} for {name}")
+                record_entry, record_body = found
+                record_ts = record_entry["timestamp"]
+            pinout = parse_pinout_record(record_body)
+            pinout_record = (key, {"entry": _definition_entry(key, record_ts, record_body, self._v9),
+                                   "body": record_body})
         name = metadata["name"]
         _need(name != "VPULSE", "VPULSE native instance serialization is not supported; metadata remains readable")
         _need(name not in self.templates, "Device template is already imported")
@@ -303,6 +432,11 @@ class Circuit:
                     for match in re.finditer(rb"\$[A-Z][A-Z0-9_]*\x00", body)}
         _need(required <= graphics.keys(), f"Missing graphic dependencies: {sorted(required - graphics.keys())}")
         devices[name] = {"entry": device_entry, "body": body}
+        if pinout_record is not None:
+            key, record = pinout_record
+            _need(key not in devices or devices[key]["body"] == record["body"],
+                  f"A different embedded pinout {key} already exists")
+            devices.setdefault(key, record)
         if self._v9:
             group_bytes = b"\xfb\xff" + b"".join(graphics[key]["entry"] for key in sorted(graphics)) + b"\0\0"
             group_bytes += b"\xfb\xff" + b"".join(devices[key]["entry"] for key in sorted(devices)) + b"\0\0"
@@ -324,13 +458,21 @@ class Circuit:
             pos += 6
         geometry = symbol_pins(dsn, name)
         pins = [(pin['name'], pin['number']) for pin in geometry]
-        if metadata['pinouts']:
+        elements = None
+        if pinout is not None:
+            table = _element_table(pinout, [pin_name for pin_name, _ in pins])
+            if pinout["elements"] == 1:
+                pins = table[0]
+            else:
+                elements = table  # placed as REF:A, REF:B, ... each with its own pads
+                pins = table[0]
+        elif metadata['pinouts']:
             package = metadata['package']
             _need(package in metadata['pinouts'], 'Missing pin mapping for the selected package')
-            mapping, power_pins, physical, common, elements = {}, set(), set(), set(), 0
+            mapping, power_pins, physical, common, units = {}, set(), set(), set(), 0
             for line in metadata['pinouts'][package]:
                 if re.fullmatch(r'\{ELEMENTS\s*=\s*1\}', line):
-                    elements += 1
+                    units += 1
                     continue
                 group = re.fullmatch(r'\{COMMON\s*=\s*([^{}]+)\}', line)
                 if group:
@@ -354,7 +496,7 @@ class Circuit:
                     mapping[logical] = numbers
                 else:
                     power_pins.add(hidden)
-            _need(elements == 1 and common <= mapping.keys() | power_pins,
+            _need(units == 1 and common <= mapping.keys() | power_pins,
                   'Unsupported package units or common pins')
             _need(len(mapping) == len(pins) and set(mapping) == {pin[0] for pin in pins},
                   'Package mapping does not match the symbol pins')
@@ -401,6 +543,9 @@ class Circuit:
                                   for line in metadata['sections'].get('DEVICE', [])) else 0,
             "show_properties": simple_analogue,
             "library": entry["path"], "model_evidence": metadata["models"]}
+        if elements:
+            template["elements"] = elements
+            template["element_properties"] = _per_element_keys(metadata["sections"])
         # Commit only after parsing and validating the entire imported dependency set.
         self._dsn = bytes(dsn)
         self._members["ROOT.DSN"] = self._dsn
@@ -414,8 +559,9 @@ class Circuit:
 
     def add(self, device, ref, value, x, y, *, rotation=0, mirror_x=False, mirror_y=False, properties=None):
         _need(device in self.templates, "Device is not in the imported template library")
-        _need(isinstance(ref, str) and re.fullmatch(r"[A-Z][A-Z0-9_]*[0-9][A-Z0-9_]*", ref), "Invalid reference")
+        _need(isinstance(ref, str) and re.fullmatch(REF_PATTERN, ref), "Invalid reference")
         _need(len(ref) <= 63 and not any(part["ref"] == ref for part in self._parts), "Duplicate/oversized reference")
+        self._check_package(device, ref, value, self._parts)
         _need(isinstance(value, str) and value and all(32 <= ord(c) < 127 for c in value), "Value must be printable ASCII")
         _short(value)
         _need(type(x) is int and type(y) is int and -2**31 <= x < 2**31 and -2**31 <= y < 2**31, "Invalid coordinate")
@@ -429,6 +575,22 @@ class Circuit:
         return self
 
     add_component = add
+
+    @staticmethod
+    def _check_package(device, ref, value, parts):
+        """Elements of one package (U2:A, U2:B) must share device and value; a base ref
+        cannot be used both alone (U2) and with elements (U2:A)."""
+        base, element = _split_ref(ref)
+        for other in parts:
+            if other["ref"] == ref:
+                continue
+            other_base, other_element = _split_ref(other["ref"])
+            if other_base != base:
+                continue
+            _need(element is not None and other_element is not None,
+                  f"Reference {base} is already used by {other['ref']}")
+            _need(other["device"] == device and other["value"] == value,
+                  f"{ref} must match its package {other['ref']} (device {other['device']}, value {other['value']})")
 
     def _endpoint(self, endpoint):
         """Resolve a logical pin name or an unambiguous physical pin number."""
@@ -479,9 +641,57 @@ class Circuit:
         self._connections, self._terminals = connections, terminals
         return self
 
+    def connect_net(self, pins, *, junctions, paths, links=()):
+        """Wire 3+ pins as ONE net with an explicit junction layout.
+
+        Use it when connect() cannot place a branch automatically (it auto-routes one junction
+        for up to 4 pins, or a straight bus), e.g. adding C7.+ onto an existing 5-pin STOP_BAR.
+        pins      -- every pin of the net ("REF.PIN" or (ref, pin)); pins already wired to any of
+                     them must be listed too, so the net is replaced as a whole.
+        junctions -- [(x, y), ...] junction-dot positions (2-4 wires meet at each).
+        paths     -- {pin: [pin location, corner..., junction]} one orthogonal branch per pin,
+                     leaving the pin in its exit direction (see Circuit.pins()).
+        links     -- [(junction_a, junction_b, [junction_a, ..., junction_b]), ...] wires joining
+                     the junctions into a tree (len(junctions) - 1 of them).
+        """
+        keys = [self._endpoint(pin) for pin in pins]
+        members = set(keys)
+        _need(len(keys) >= 3 and len(members) == len(keys), "connect_net needs 3 or more distinct pins")
+        for net in self.nets(physical=True):
+            if set(net) & members:
+                missing = sorted(".".join(pin) for pin in set(net) - members)
+                _need(not missing, f"These pins are already on this net and must be listed too: {missing}")
+        layout = {"junctions": [tuple(point) for point in junctions],
+                  "paths": {self._endpoint(pin): [tuple(point) for point in points] for pin, points in paths.items()},
+                  "links": [{"first": tuple(a), "second": tuple(b), "points": [tuple(point) for point in points]}
+                            for a, b, points in links]}
+        _need(set(layout["paths"]) == members, "paths must give exactly one branch for every pin")
+        connections, terminals = invalidate_routes(self._connections, self._terminals, keys)
+        old = [item for item in connections if {tuple(item["first"]), tuple(item["second"])} & members]
+        connections = [item for item in connections if item not in old]
+        star = [dict(first=keys[0], second=key, points=None) for key in keys[1:]]
+        star[0]["layout"] = layout
+        labels = [label for item in old for label in item.get("labels", [])]
+        if labels:
+            star[0]["labels"] = labels  # wire labels of the replaced wires are kept
+        connections += star
+        self._validate(self._parts, connections, terminals)
+        self._connections, self._terminals = connections, terminals
+        return self
+
     def _template(self, part):
         """Derive one instance's properties and orientation without changing its library template."""
         template = copy.deepcopy(part.get("template") or self.templates[part["device"]])
+        base, element = _split_ref(part["ref"])
+        elements = template.get("elements")
+        if elements:
+            _need(element is not None and element < len(elements),
+                  f"{part['device']} has {len(elements)} elements per package: use a reference like "
+                  f"{base}:A .. {base}:{_element_letters(len(elements) - 1)}")
+            template["pins"] = list(elements[element])
+        else:
+            _need(element is None or element == template.get("element"),
+                  f"{part['device']} is a single-element device: use a reference without ':' ({base})")
         angle = part.get("rotation", 0)
         mx, my = part.get("mirror_x", False), part.get("mirror_y", False)
         _need(type(angle) is int and angle % 90 == 0 and type(mx) is type(my) is bool,
@@ -727,6 +937,12 @@ class Circuit:
         """Change an instance atomically; connected automatic routes are regenerated."""
         _need(changes and set(changes) <= {"value", "x", "y", "rotation", "mirror_x", "mirror_y", "properties", "label_offsets"},
               "Unsupported component update")
+        if "VALUE" in changes.get("properties", {}):
+            # set_properties(ref, VALUE=...) is the natural spelling; it is the instance value.
+            properties = dict(changes["properties"])
+            changes = dict(changes, value=str(properties.pop("VALUE")), properties=properties)
+            if not properties:
+                changes.pop("properties")
         parts = copy.deepcopy(self._parts)
         part = parts[self._index(ref)]
         if "properties" in changes:
@@ -738,6 +954,12 @@ class Circuit:
               "Value must be printable ASCII")
         _short(part["value"])
         _need(all(type(part[k]) is int and -2**31 <= part[k] < 2**31 for k in ("x", "y")), "Invalid position")
+        if "value" in changes:
+            # A package has one value: changing U2:A's value changes U2:B..D too.
+            base = _split_ref(ref)[0]
+            for other in parts:
+                if other is not part and _split_ref(other["ref"])[0] == base and ":" in other["ref"]:
+                    other["value"] = part["value"]
         connections, terminals = self._connections, self._terminals
         if set(changes) & {"x", "y", "rotation", "mirror_x", "mirror_y"}:
             connections, terminals = invalidate_routes(connections, terminals, [(ref, pin['name']) for pin in self.pins(ref)])
@@ -801,10 +1023,12 @@ class Circuit:
         return self
 
     def rename(self, ref, new_ref):
-        _need(isinstance(new_ref, str) and re.fullmatch(r"[A-Z][A-Z0-9_]*[0-9][A-Z0-9_]*", new_ref)
+        _need(isinstance(new_ref, str) and re.fullmatch(REF_PATTERN, new_ref)
               and len(new_ref) <= 63 and not any(p["ref"] == new_ref for p in self._parts), "Invalid or duplicate reference")
         parts, connections = copy.deepcopy(self._parts), copy.deepcopy(self._connections)
         parts[self._index(ref)]["ref"] = new_ref
+        moved = parts[self._index(ref)]
+        self._check_package(moved["device"], new_ref, moved["value"], parts)
         for connection in connections:
             for side in ("first", "second"):
                 if connection[side][0] == ref:
@@ -837,10 +1061,11 @@ class Circuit:
     def copy_component(self, ref, new_ref, x, y):
         part = copy.deepcopy(self._parts[self._index(ref)])
         _need(not any(p["ref"] == new_ref for p in self._parts) and isinstance(new_ref, str)
-              and re.fullmatch(r"[A-Z][A-Z0-9_]*[0-9][A-Z0-9_]*", new_ref) and len(new_ref) <= 63,
+              and re.fullmatch(REF_PATTERN, new_ref) and len(new_ref) <= 63,
               "Invalid or duplicate reference")
         _need(all(type(v) is int and -2**31 <= v < 2**31 for v in (x, y)), "Invalid position")
         part.update(ref=new_ref, x=x, y=y)
+        self._check_package(part["device"], new_ref, part["value"], self._parts)
         self._validate(self._parts + [part], self._connections)
         self._parts.append(part)
         return self
@@ -928,11 +1153,41 @@ class Circuit:
                   "Source changed outside this Circuit; reopen it before saving")
         objects, entities, properties = [], [], []
         resolved = []
+        # Native CDB component (property) records are numbered 1..N without gaps, one per
+        # physical package: U2:A..U2:D share one id, so later parts' ids are below their index.
+        packages = {}  # base ref (or a lone part's own index) -> CDB component id
+        merged = {}  # base ref -> [template, value, shared lines, merged property lines]
         for index, part in enumerate(self._parts, 1):
             template = self._template(part)
             resolved.append(dict(part, template=template))
-            obj, entity, props = _render_component(template, **{k: part[k] for k in ("ref", "value", "x", "y")}, index=index, v9=self._v9)
-            objects.append(obj); entities.append(entity); properties.append(props)
+            base, element = _split_ref(part["ref"])
+            package_index = packages.setdefault(base if element is not None else index, len(packages) + 1)
+            obj, entity, props = _render_component(template, **{k: part[k] for k in ("ref", "value", "x", "y")},
+                                                   index=index, v9=self._v9, package_index=package_index)
+            objects.append(obj); entities.append(entity)
+            if element is None:
+                properties.append(props)
+                continue
+            # Native packages keep ONE property record: shared lines once, per-element keys
+            # suffixed by element (INIT_A=.., INIT_B=..), in element placement order.
+            keys = set(template.get("element_properties", ()))
+            lines = element_property_lines(_value_properties(template["properties"], part["value"]),
+                                           _element_letters(element), keys)
+            shared = [line for line in lines if not _is_element_line(line, keys)]
+            own = [line for line in lines if _is_element_line(line, keys)]
+            if base not in merged:
+                merged[base] = [template, part["value"], shared, lines]
+                properties.append(base)  # placeholder: record is built once all elements are known
+            else:
+                _need(shared == merged[base][2],
+                      f"{part['ref']}: shared properties differ from the rest of package {base}")
+                merged[base][3].extend(own)
+        for position, item in enumerate(properties):
+            if isinstance(item, str):
+                template, value, _, lines = merged[item]
+                newline = "\r\n" if "\r\n" in template["properties"] else "\n"
+                text = "".join(line + newline for line in lines)
+                properties[position] = _component_record(template, packages[item], item, value, text, self._v9)
         count = len(self._parts)
         from net_objects import encode_net_body
         body = encode_net_body(objects, resolved, self.templates, self._connections, self._body, self._dsn, self._terminals)
@@ -946,7 +1201,7 @@ class Circuit:
         _need(struct.unpack_from("<I", dsn, pointer)[0] == self._default, "Default-sheet pointer mismatch")
         struct.pack_into("<I", dsn, pointer, self._default + delta)
         cdb = self._cdb[:_cdb_entity_table_offset(self._cdb)] + struct.pack("<I", count) + b"".join(entities) + self._bridge
-        cdb += struct.pack("<I", count) + b"".join(properties) + b"\0" * 4
+        cdb += struct.pack("<I", len(properties)) + b"".join(properties) + b"\0" * 4
         metadata = ET.fromstring(self._members["PROJECT.XML"])
         metadata.set("TITLE", self._title if title is None else title)
         members = dict(self._members, **{"ROOT.DSN": bytes(dsn), "ROOT.CDB": cdb,

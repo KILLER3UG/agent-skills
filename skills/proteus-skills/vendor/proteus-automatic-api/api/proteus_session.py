@@ -196,10 +196,12 @@ class Session:
         if not native.u.PostMessageW(dialog["hwnd"], 0x111, 1, 0):
             raise c.WinError(c.get_last_error())
 
-    def export_netlist(self, destination):
+    def export_netlist(self, destination, *, overwrite=False):
         destination = Path(destination).resolve()
         if destination.exists():
-            raise FileExistsError(destination)
+            if not overwrite:
+                raise FileExistsError(f"{destination} exists; pass overwrite=True to replace it")
+            destination.unlink()
         destination.parent.mkdir(parents=True, exist_ok=True)
         self.menu("Tool/Netlist Compiler")
         dialog = self._dialog("Netlist Compiler")

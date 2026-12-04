@@ -102,7 +102,7 @@ c.add("ATMEGA328P", "U1", "ATMEGA328P", 10160000, 0)
 print(c.pins("U1"))
 ```
 
-- Disambiguate duplicate device names by passing `library=...` from `catalogue.search(...)`.
+- Disambiguate duplicate device names by passing `library=...` from `catalogue.search(...)`. Without it, a name found in a library and its IEEE-symbol twin (e.g. `CAP-ELEC` in `DEVICE` and `DEVIEEE`) resolves to the non-IEEE one.
 - Do not re-import a device already present in `c.templates`.
 - Use `c.import_from_project(donor_path, device_name)` to pull an embedded device definition and its graphic dependencies from another `.pdsprj` without copying its circuit or firmware.
 - `pins(ref)` returns a list of dicts with `name`, `number`, `position`, and `direction`. Connect endpoints via `"REF.PIN"` or `(ref, pin)`, preferring logical pin names.
@@ -110,17 +110,55 @@ print(c.pins("U1"))
 | Goal | Public API |
 |---|---|
 | Inspect parts & nets | `components()`, `connections()`, `nets()`, `nets(physical=True)` |
-| Connect & branch nets | `connect(first, second)` (shared pins create real junctions) |
+| Connect & branch nets | `connect(first, second)` (shared pins create real junctions; auto-places one junction for ≤4 pins or a straight bus) |
+| Branch onto a bigger net / exact junction layout | `connect_net(pins, junctions=[...], paths={...}, links=[...])` (see below) |
 | Manual orthogonal route | `connect(first, second, points=[...])` or `set_route(first, second, points)` |
 | Restore auto-routing | `set_route(first, second, None)` |
 | Disconnect edge or pin | `disconnect(first, second)` / `disconnect(pin)` |
-| Edit properties | `set_properties(ref, **properties)` or `update(ref, value=..., properties={...})` |
+| Edit properties | `set_properties(ref, **properties)` (`VALUE=` sets the instance value) or `update(ref, value=..., properties={...})` |
 | Copy or delete parts | `copy_component(ref, new_ref, x, y)`, `delete_component(ref)` |
 | Add connected terminal | `add_terminal(kind, name, pin)` (`kind`: `ground`, `power`, `label`, `input`, `output`, `bidir`) |
 | Add standalone terminal | `add_terminal(kind, name, position=(x, y))`, then `update_terminal(id, pin="U1.PB0")` |
 | Modify/detach/delete terminal | `update_terminal(id, name=...)`, `update_terminal(id, pin=None)`, `delete_terminal(id)` |
 
-If routing fails, adjust component placement/orientation or use named net terminals rather than running unbounded coordinate searches. Power rails can be configured explicitly:
+### Multi-Gate ICs (74LS00, 74LS76, ...): use element references
+
+Logic ICs hold several gates/flip-flops per package. Place each element with a `REF:LETTER` reference, exactly as Proteus annotates them — the API reads the library's `[<PINOUT>]` record, gives each element its real pads and writes ONE shared package record (needed for correct netlists, PCB/ARES and BOM):
+
+```python
+c.import_device("74LS00", library="74LS")          # also embeds the [74LS00] pinout record
+c.import_device("74LS76", library="74LS")
+for i, gate in enumerate("ABCD"):                    # U2:A=1,2->3  U2:B=4,5->6  U2:C=10,9->8  U2:D=13,12->11
+    c.add("74LS00", f"U2:{gate}", "74LS00", i * 3048000, 0)
+c.add("74LS76", "U3:A", "74LS76", 0, 5080000)
+c.add("74LS76", "U3:B", "74LS76", 6096000, 5080000)
+c.set_properties("U3:B", INIT="1")                   # per-element property (stored as INIT_B)
+c.connect("U2:A.Y", "U2:B.A")                         # REF:EL.PIN endpoints
+print(c.pins("U2:C"))                                 # numbers 10, 9, 8
+```
+
+- A multi-element device placed without a suffix (`U2`), a letter past the package (`U4:E`) or a different device under an existing package (`U2:E` as a 74LS76) is rejected with a message naming the valid references.
+- All elements of one package share its value and shared properties; per-element properties (user-editable ones like `INIT`) may differ.
+- Hidden power pins (VCC/GND from `PP (VCC)` lines) are connected by Proteus through the power rails — do not wire them.
+- `Circuit.open()` reads projects Proteus itself saved with `U2:A`-style parts.
+
+### Branching onto an Existing Multi-Pin Net
+
+`connect()` auto-routes one junction (≤4 pins) or a straight bus. When it reports *"No simple junction bus fits this layout"* (e.g. adding a capacitor to a 4-pin reset net), give the whole net's layout with `connect_net()`. List every pin of the net; each `paths` entry starts at the pin (leaving in its exit direction from `pins()`), runs orthogonally and ends on a junction; `links` join the junctions into a tree; 2–4 wires meet at each junction.
+
+```python
+G = 254000                                            # 0.1 inch grid
+j0, j1, j2 = (3*G, -16*G), (3*G, -20*G), (6*G, -16*G)
+c.connect_net(["BTN2.2", "J5.1", "R5.2", "U3:A.R", "C7.+"],
+              junctions=[j0, j1, j2],
+              paths={"BTN2.2": [(0, -16*G), j0], "R5.2": [(3*G, -14*G), j0], "J5.1": [(0, -20*G), j1],
+                     "U3:A.R": [(10*G, 3*G), (10*G, -16*G), j2], "C7.+": [(6*G, -18*G), j2]},
+              links=[(j0, j1, [j0, j1]), (j2, j0, [j2, j0])])
+```
+
+`connect_net()` replaces the net's existing wires (their wire labels are kept) and fails before changing anything if a pin already on the net is missing from `pins`.
+
+If routing fails, adjust component placement/orientation, use `connect_net()` with an explicit layout, or use named net terminals rather than running unbounded coordinate searches. Power rails can be configured explicitly:
 
 ```python
 c.configure_power({"GND": 0, "VCC": 3.3}, {"VDD": "VCC", "VSS": "GND"})

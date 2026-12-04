@@ -54,6 +54,38 @@ def properties_dict(lines):
     return result
 
 
+def parse_pinout_record(body):
+    """Decode a separate package pinout record ("[74LS00]" in a LIB or embedded DSN group).
+
+    Body = u32 size + text + NUL, text like:
+        *PINOUT 74LS00 / ELEMENTS=4 / PINS=14 / IP A = 1,4,10,13 / OP Y = 3,6,8,11 / PP (VCC) = 14
+    Returns {"name", "elements", "pins": {logical: [pad per element]}, "power": {hidden: pad}}.
+    """
+    _need(isinstance(body, (bytes, bytearray)) and len(body) >= 6, "Truncated pinout record")
+    size = struct.unpack_from("<I", body)[0]
+    _need(size == len(body) and body[-1] == 0, "Invalid pinout record boundary")
+    text = body[4:-1].decode("cp1252")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    _need(lines and lines[0].startswith("*PINOUT "), "Not a pinout record")
+    result = {"name": lines[0][8:].strip(), "elements": 1, "pins": {}, "power": {}}
+    for line in lines[1:]:
+        key = re.fullmatch(r"([A-Z]+)\s*=\s*(.*)", line)
+        if key:
+            if key[1] == "ELEMENTS":
+                result["elements"] = int(key[2])
+            continue
+        pin = re.fullmatch(r"([A-Z]{2})\s+(\(([^()]+)\)|\S+)\s*=\s*(.+)", line)
+        _need(pin is not None, f"Unsupported pinout line: {line}")
+        pads = [pad.strip() for pad in pin[4].split(",")]
+        if pin[3] is not None:  # "(VCC)" = hidden power pin shared by the package
+            result["power"][pin[3]] = pads[0]
+        else:
+            result["pins"][pin[2]] = pads
+    _need(result["elements"] >= 1 and all(len(p) == result["elements"] for p in result["pins"].values()),
+          "Pinout pad lists do not match ELEMENTS")
+    return result
+
+
 def describe_definition(entry, body):
     _need(isinstance(body, (bytes, bytearray)) and len(body) >= 24, "Truncated device definition")
     geometry_end = struct.unpack_from("<I", body, 4)[0]
@@ -140,8 +172,28 @@ class Library:
         _need(library is None or isinstance(library, (str, Path)), "Invalid library selector")
         matches = [entry for entry in self._entries if entry["name"].casefold() == name.casefold()
                    and (library is None or entry["library"].casefold() == Path(library).stem.casefold())]
-        _need(len(matches) == 1, f"Expected one device {name}; matches: {[e['library'] for e in matches]}")
+        if len(matches) > 1 and library is None:
+            # Common case: the same part in DEVICE and DEVIEEE (IEEE-style symbol duplicate).
+            # Prefer the non-IEEE library; pass library=... to choose explicitly.
+            plain = [entry for entry in matches if not entry["library"].upper().endswith("IEEE")]
+            if len(plain) == 1:
+                matches = plain
+        _need(len(matches) == 1, f"Expected one device {name}; matches: {[e['library'] for e in matches]}"
+              " (pass library=... to choose)")
         return matches[0]
+
+    def pinout(self, name, library=None):
+        """Return (entry, body) of a separate pinout record such as [74LS00], or None."""
+        try:
+            entry = self._entry(f"[{name}]", library)
+        except UnsupportedFormat:
+            if library is None:
+                return None
+            try:
+                entry = self._entry(f"[{name}]", None)
+            except UnsupportedFormat:
+                return None
+        return self.definition(entry["name"], entry["library"])
 
     def definition(self, name, library=None):
         """Return exact device bytes for an explicit importer, with catalogue provenance."""
