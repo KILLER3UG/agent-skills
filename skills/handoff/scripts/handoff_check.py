@@ -10,7 +10,7 @@ Tells the model to run the handoff skill and recommend a NEW session only when:
    Code) or from the rate_limits that Codex records in its rollout file:
    5-hour >= HANDOFF_THRESHOLD (98) or weekly >= HANDOFF_WEEKLY_THRESHOLD (97).
    Fires once per session per usage window.
-2. The context window is nearly full: >= HANDOFF_CONTEXT_PCT (95) percent, from
+2. The context window is nearly full: >= HANDOFF_CONTEXT_PCT (90) percent, from
    the status line (Claude Code), the rollout's model_context_window (Codex) or
    HANDOFF_CONTEXT_WINDOW (tokens, if set). Fires once per session.
 3. A continued session is worth replacing: it was resumed, or the user came back
@@ -269,7 +269,7 @@ def context_hit(hook_input: dict, sess: dict, now_ms: int, m: dict | None = None
 
     reason = None
     pct = context_pct(hook_input, m)
-    if pct is not None and pct >= _env("HANDOFF_CONTEXT_PCT", 95) and not sess.get("ctxFull"):
+    if pct is not None and pct >= _env("HANDOFF_CONTEXT_PCT", 90) and not sess.get("ctxFull"):
         sess["ctxFull"] = True
         reason = f"This session's context window is {round(pct)}% full"
     else:
@@ -380,7 +380,7 @@ def usage_poll(hook_input: dict, sess: dict, now_ms: int, m: dict | None) -> str
     sess["usagePoll"] = now_ms
     five = round(_env("HANDOFF_THRESHOLD", 98))
     week = round(_env("HANDOFF_WEEKLY_THRESHOLD", 97))
-    ctx = round(_env("HANDOFF_CONTEXT_PCT", 95))
+    ctx = round(_env("HANDOFF_CONTEXT_PCT", 90))
     sid = hook_input.get("session_id") or "unknown"
     return (
         "Handoff check: plan usage isn't visible to the hook here (no status line runs in this "

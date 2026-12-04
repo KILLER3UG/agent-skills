@@ -1,6 +1,6 @@
 ---
 name: handoff
-description: Write a handoff note (HANDOFF-<task>.md, never overwriting another session's note) so a fresh session can pick up exactly where this one stopped. Use when the user types /handoff, asks for a handoff/continuation note, or when a reminder says the 5-hour usage limit is at or above 98%, the weekly limit at or above 97%, the context window is 95%+ full, or a resumed/reopened chat is large enough that a new session is worth it. Also use proactively if get_usage shows the 5-hour limit at 98%+, the weekly limit at 97%+ or context at 95%+, and when resuming work from a HANDOFF-*.md note (to restore its task list).
+description: Write a handoff note (HANDOFF-<task>.md, never overwriting another session's note) so a fresh session can pick up exactly where this one stopped. Use when the user types /handoff, asks for a handoff/continuation note, or when a reminder says the 5-hour usage limit is at or above 98%, the weekly limit at or above 97%, the context window is 90%+ full, or a resumed/reopened chat is large enough that a new session is worth it. Also use proactively if get_usage shows the 5-hour limit at 98%+, the weekly limit at 97%+ or context at 90%+, and when resuming work from a HANDOFF-*.md note (to restore its task list).
 ---
 
 # Handoff
@@ -22,16 +22,16 @@ Don't assert this — **show the numbers**. The hook reminder quotes the measure
 
 The weights are API list-price ratios for each provider; how subscription usage limits weight cached tokens is not published, so present the result as an estimate.
 
-> **Automatic trigger (Claude Code, Codex CLI, Gemini CLI):** run `python scripts/install_hooks.py --target claude|codex|gemini` from this skill's folder once. It adds hooks that tell the model to run this skill at 5-hour ≥ 98%, weekly ≥ 97%, context window ≥ 95% full, or when a large chat is resumed or reopened after a break. In any other agent, the skill still works when you ask for it. See [Automatic trigger setup](#automatic-trigger-setup).
+> **Automatic trigger (Claude Code, Codex CLI, Gemini CLI):** run `python scripts/install_hooks.py --target claude|codex|gemini` from this skill's folder once. It adds hooks that tell the model to run this skill at 5-hour ≥ 98%, weekly ≥ 97%, context window ≥ 90% full, or when a large chat is resumed or reopened after a break. In any other agent, the skill still works when you ask for it. See [Automatic trigger setup](#automatic-trigger-setup).
 
 ## When this fires
 
 - The user asks (`/handoff`, "make a handoff", "save where we are").
 - A hook reminder says `5-hour usage at NN%` (≥ 98%) or `weekly usage at NN%` (≥ 97%).
-- A hook reminder says plan usage isn't visible to the hook and asks you to call `get_usage`: call it (load it with ToolSearch if it is deferred); if the 5-hour window is ≥ 98%, the weekly window ≥ 97% or `context.percentUsed` ≥ 95%, run this skill; otherwise carry on without mentioning it.
-- A hook reminder says this session's context window is ≥ 95% full.
+- A hook reminder says plan usage isn't visible to the hook and asks you to call `get_usage`: call it (load it with ToolSearch if it is deferred); if the 5-hour window is ≥ 98%, the weekly window ≥ 97% or `context.percentUsed` ≥ 90%, run this skill; otherwise carry on without mentioning it.
+- A hook reminder says this session's context window is ≥ 90% full.
 - A hook reminder says a **continued** chat is worth replacing: it **was resumed**, or **the user came back after an hour+ break**, and it is ≥ ~100k tokens and ≥ 2x what a fresh start would be. This is how a reopened old chat gets caught: the first message after resuming triggers the reminder, so write/refresh the handoff and recommend a new session before continuing the long conversation.
-- During a long multi-step task, if you have `mcp__ccd_session_mgmt__get_usage` available, check it every ~15 tool calls; if the "5-hour limit" window shows `percentUsed >= 98`, the "Weekly · all models" window shows `percentUsed >= 97`, or `context.percentUsed >= 95`, stop and run this skill.
+- During a long multi-step task, if you have `mcp__ccd_session_mgmt__get_usage` available, check it every ~15 tool calls; if the "5-hour limit" window shows `percentUsed >= 98`, the "Weekly · all models" window shows `percentUsed >= 97`, or `context.percentUsed >= 90`, stop and run this skill.
 - **Not** just because the chat is long, and not in a fresh session (e.g. one started from a handoff note) that is below all of these limits.
 - When the weekly limit is the trigger, say in the handoff when it resets — the next session may not be able to start until then.
 
@@ -113,9 +113,9 @@ Other agents (Antigravity, Hermes, ...) can still use this skill when you ask fo
 
 What the hook does:
 1. **Plan usage:** 5-hour ≥ 98% or weekly ≥ 97%. Fires once per session per usage window. Status-line readings older than 10 minutes are ignored.
-2. **Context window nearly full:** ≥ 95%, read from the status line's `context_window.used_percentage` (Claude Code CLI), Codex's `model_context_window`, or `HANDOFF_CONTEXT_WINDOW` if you set it. Fires once per session. In the desktop app the usage poll (4) covers it via `get_usage`.
+2. **Context window nearly full:** ≥ 90% (just before the desktop app auto-compacts at ~92%), read from the status line's `context_window.used_percentage` (Claude Code CLI), Codex's `model_context_window`, or `HANDOFF_CONTEXT_WINDOW` if you set it. Fires once per session. In the desktop app the usage poll (4) covers it via `get_usage`.
 3. **Continued chat worth replacing:** the chat is resumed, or the user comes back after 60+ minutes, **and** it is at least 100k tokens and at least 2x what a fresh session starts with. A session that keeps working is not interrupted for growing. The reminder quotes the measured numbers and the cache hit rate, and says whether the cache is warm (reports after how many messages switching pays off) or cold (switching is cheaper right away).
-4. **Usage poll (Claude only):** when none of the above fires and there is no status-line reading from the last 10 minutes, at most every 20 minutes it asks the model to call `mcp__ccd_session_mgmt__get_usage` itself and run this skill only if 5-hour ≥ 98%, weekly ≥ 97% or context ≥ 95%; otherwise the model carries on silently. Codex has its own usage data and Gemini has none, so they never get this reminder.
+4. **Usage poll (Claude only):** when none of the above fires and there is no status-line reading from the last 10 minutes, at most every 20 minutes it asks the model to call `mcp__ccd_session_mgmt__get_usage` itself and run this skill only if 5-hour ≥ 98%, weekly ≥ 97% or context ≥ 90%; otherwise the model carries on silently. Codex has its own usage data and Gemini has none, so they never get this reminder.
 5. **Safe file names:** every reminder includes this session's id and lists the existing `HANDOFF*.md` files in the working directory, marked as this session's note (may refresh) or another session's (do not overwrite).
 
 ```bash
@@ -134,7 +134,7 @@ echo '{"rate_limits":{"five_hour":{"used_percentage":96},"seven_day":{"used_perc
 echo '{"session_id":"smoke","hook_event_name":"PostToolUse","cwd":"."}' | python scripts/handoff_check.py
 ```
 
-Settings (environment variables): `HANDOFF_THRESHOLD` (5-hour %, default 98), `HANDOFF_WEEKLY_THRESHOLD` (weekly %, default 97), `HANDOFF_CONTEXT_PCT` (context window %, default 95), `HANDOFF_CONTEXT_WINDOW` (window size in tokens; unset = use what the harness reports), `HANDOFF_CONTEXT_TOKENS` (minimum size of a resumed chat, default 100000), `HANDOFF_CONTEXT_RATIO` (default 2), `HANDOFF_IDLE_MINUTES` (default 60), `HANDOFF_CACHE_TTL_MINUTES` (default 5; set 60 if your plan uses the 1-hour cache), `HANDOFF_USAGE_POLL_MINUTES` (default 20; 0 turns the usage poll off), `HANDOFF_STATE_KEEP_DAYS` (default 14; sessions not seen for this long are dropped from `handoff-state.json`), `HANDOFF_STATE_DIR`.
+Settings (environment variables): `HANDOFF_THRESHOLD` (5-hour %, default 98), `HANDOFF_WEEKLY_THRESHOLD` (weekly %, default 97), `HANDOFF_CONTEXT_PCT` (context window %, default 90; below the ~92% where the desktop app auto-compacts), `HANDOFF_CONTEXT_WINDOW` (window size in tokens; unset = use what the harness reports), `HANDOFF_CONTEXT_TOKENS` (minimum size of a resumed chat, default 100000), `HANDOFF_CONTEXT_RATIO` (default 2), `HANDOFF_IDLE_MINUTES` (default 60), `HANDOFF_CACHE_TTL_MINUTES` (default 5; set 60 if your plan uses the 1-hour cache), `HANDOFF_USAGE_POLL_MINUTES` (default 20; 0 turns the usage poll off), `HANDOFF_STATE_KEEP_DAYS` (default 14; sessions not seen for this long are dropped from `handoff-state.json`), `HANDOFF_STATE_DIR`.
 
 Limits and assumptions:
 - A hook can only remind. It can't open a new session; the user decides.

@@ -56,7 +56,7 @@ class TestHandoff(unittest.TestCase):
         self.assertIn("mcp__ccd_session_mgmt__get_usage", msg)
         self.assertIn("5-hour window is at or above 98%", msg)
         self.assertIn("weekly window at or above 97%", msg)
-        self.assertIn("context.percentUsed at or above 95%", msg)
+        self.assertIn("context.percentUsed at or above 90%", msg)
         self.assertIn("Session id for a note's 'Session:' line: d", msg)
         self.assertIsNone(handoff_check.check(ev, now_ms=now + 19 * 60_000))
         self.assertIsNotNone(handoff_check.check(ev, now_ms=now + 21 * 60_000))
@@ -190,12 +190,12 @@ class TestHandoff(unittest.TestCase):
 
     def test_context_window_nearly_full_fires_once_with_numbers(self):
         os.environ["HANDOFF_CONTEXT_WINDOW"] = "200000"
-        t = self._transcript(30_000, 180_000)  # 90%
+        t = self._transcript(30_000, 170_000)  # 85%
         self.assertIsNone(handoff_check.check({"session_id": "c", "transcript_path": t}))
-        t = self._transcript(30_000, 190_000)  # 95%
+        t = self._transcript(30_000, 180_000)  # 90%
         msg = self._ctx(handoff_check.check({"session_id": "c", "transcript_path": t}))
-        self.assertIn("95% full", msg)
-        self.assertIn("~190k", msg)
+        self.assertIn("90% full", msg)
+        self.assertIn("~180k", msg)
         self.assertIn("~30k", msg)
         self.assertIn("NEW session", msg)
         self.assertIsNone(handoff_check.check({"session_id": "c", "transcript_path": t}))
