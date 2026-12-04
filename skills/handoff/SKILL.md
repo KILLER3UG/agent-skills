@@ -7,6 +7,10 @@ description: Write a handoff note (HANDOFF.md) so a fresh session can pick up ex
 
 Goal: before the 5-hour or weekly usage limit (or context window) runs out, leave a note that lets a brand-new session resume the work with **zero** re-discovery. Be fast — you may have very little budget left. Do not start new work first.
 
+## Why a new session beats continuing this one
+
+Every turn re-sends the whole conversation so far, so a long session costs more tokens per message the longer it runs — the same question costs far more at turn 200 than at turn 5, and burns the remaining 5-hour/weekly budget fastest exactly when it is lowest. A fresh session that reads a ~80-line `HANDOFF.md` starts small and stays cheap. So after the handoff, **recommend switching to a new session instead of continuing here** — even after the limit resets, starting fresh from the note is cheaper than resuming this long conversation.
+
 > **Automatic trigger (Claude Code):** run `python scripts/install_hooks.py` from this skill's folder once. It adds a status line that records plan usage and a hook that tells Claude to run this skill at 5-hour ≥ 95% or weekly ≥ 98%. See [Automatic trigger setup](#automatic-trigger-setup).
 
 ## When this fires
@@ -21,8 +25,9 @@ Goal: before the 5-hour or weekly usage limit (or context window) runs out, leav
 1. **Stop starting new work.** Finish only the single edit you are in the middle of, if it is one call away; otherwise leave it and record it.
 2. **Gather facts cheaply** — from the conversation itself, not by re-reading the codebase. At most one quick command if needed (e.g. `git status --short` in a git repo).
 3. **Write `HANDOFF.md` in the session's working directory** (overwrite an old one; if an old one exists and is about different work, rename it to `HANDOFF-<YYYY-MM-DD-HHMM>.md` first). Use the template below. Keep it under ~80 lines. Use absolute paths.
-4. **Tell the user** in 2–3 lines: where the file is, the usage % and reset time (if known), and the exact line to paste into the next session:
+4. **Tell the user** in 2–4 lines: where the file is, the usage % and reset time (if known), a clear recommendation to **start a new session rather than continue this one** (it re-sends this whole long conversation every turn, so continuing costs far more tokens), and the exact line to paste into the new session:
    `Read HANDOFF.md in <working dir> and continue from "Next steps".`
+5. **Then stop.** Don't offer to keep working in this session. If the user insists on continuing here anyway, do so, but keep replies and tool output short.
 
 ## Template
 
@@ -58,6 +63,7 @@ _Written: <date time> · Reason: <5-hour usage at NN% (resets HH:MM) | weekly us
 ## Rules
 
 - Facts only — never claim something was tested or finished if it wasn't.
+- The note must be self-contained: the new session will not see this conversation, so include every decision and detail it needs.
 - No secrets, tokens or passwords in the file.
 - For study or tutoring sessions, record: subject, topic reached, which questions the user got wrong, and what to drill next.
 

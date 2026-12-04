@@ -74,7 +74,9 @@ def check(hook_input: dict, now_ms: int | None = None) -> dict | None:
 
     msg = "; ".join(t for _, t in fresh) + (
         ". Stop starting new work and run the handoff skill now: "
-        "write HANDOFF.md so the next session can continue."
+        "write HANDOFF.md so the next session can continue, then recommend the user "
+        "start a NEW session from it instead of continuing this one (this long "
+        "conversation is re-sent every turn and burns far more tokens)."
     )
     return {
         "hookSpecificOutput": {
