@@ -8,6 +8,7 @@ Claude Code does not automatically discover skills from `.agents/skills.json` or
 
 - **Proteus automation (`.pdsprj` schematics & live simulation):** [skills/proteus-skills/SKILL.md](./skills/proteus-skills/SKILL.md) — use the vendored `proteus_automatic_api` Python library in a native Windows shell; **do NOT use Computer Use or mouse/keyboard GUI automation** to build circuits, run simulations, or capture screenshots.
 - **Hermes orchestrator:** [skills/hermes-orchestrator/SKILL.md](./skills/hermes-orchestrator/SKILL.md)
+- **Session handoff (usage-limit continuation notes):** [skills/handoff/SKILL.md](./skills/handoff/SKILL.md) — run `python skills/handoff/scripts/install_hooks.py` after installing to trigger it automatically at 5-hour ≥ 95% / weekly ≥ 98%.
 
 ## Install Globally for Claude Code
 

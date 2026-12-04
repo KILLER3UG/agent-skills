@@ -1,0 +1,90 @@
+---
+name: handoff
+description: Write a handoff note (HANDOFF.md) so a fresh session can pick up exactly where this one stopped. Use when the user types /handoff, asks for a handoff/continuation note, or when a reminder says the 5-hour usage limit is at or above 95% or the weekly limit is at or above 98% (or context is nearly full). Also use proactively during long tasks if get_usage shows the 5-hour limit at 95%+ or the weekly limit at 98%+.
+---
+
+# Handoff
+
+Goal: before the 5-hour or weekly usage limit (or context window) runs out, leave a note that lets a brand-new session resume the work with **zero** re-discovery. Be fast — you may have very little budget left. Do not start new work first.
+
+> **Automatic trigger (Claude Code):** run `python scripts/install_hooks.py` from this skill's folder once. It adds a status line that records plan usage and a hook that tells Claude to run this skill at 5-hour ≥ 95% or weekly ≥ 98%. See [Automatic trigger setup](#automatic-trigger-setup).
+
+## When this fires
+
+- The user asks (`/handoff`, "make a handoff", "save where we are").
+- A hook reminder says `5-hour usage at NN%` (≥ 95%) or `weekly usage at NN%` (≥ 98%).
+- During a long multi-step task, if you have `mcp__ccd_session_mgmt__get_usage` available, check it every ~15 tool calls; if the "5-hour limit" window shows `percentUsed >= 95`, or the "Weekly · all models" window shows `percentUsed >= 98`, stop and run this skill.
+- When the weekly limit is the trigger, say in the handoff when it resets — the next session may not be able to start until then.
+
+## Steps
+
+1. **Stop starting new work.** Finish only the single edit you are in the middle of, if it is one call away; otherwise leave it and record it.
+2. **Gather facts cheaply** — from the conversation itself, not by re-reading the codebase. At most one quick command if needed (e.g. `git status --short` in a git repo).
+3. **Write `HANDOFF.md` in the session's working directory** (overwrite an old one; if an old one exists and is about different work, rename it to `HANDOFF-<YYYY-MM-DD-HHMM>.md` first). Use the template below. Keep it under ~80 lines. Use absolute paths.
+4. **Tell the user** in 2–3 lines: where the file is, the usage % and reset time (if known), and the exact line to paste into the next session:
+   `Read HANDOFF.md in <working dir> and continue from "Next steps".`
+
+## Template
+
+```markdown
+# Handoff — <short task title>
+_Written: <date time> · Reason: <5-hour usage at NN% (resets HH:MM) | weekly usage at NN% (resets <day time>) | context full | user asked>_
+
+## Goal
+<What the user asked for, in their words where possible. 1–3 lines.>
+
+## Status
+- Done: <finished pieces, with file paths>
+- In progress: <the piece that was mid-way, and exactly how far it got>
+- Not started: <remaining pieces>
+
+## Key decisions & context
+- <Decisions made with the user, constraints, preferences, gotchas discovered — the stuff not obvious from the files>
+
+## Files touched
+- `<absolute path>` — <what changed>
+
+## Next steps
+1. <Concrete first action for the next session — specific enough to do without asking>
+2. ...
+
+## Open questions for the user
+- <anything waiting on the user, or "none">
+
+## Verification
+- <what has been tested/checked, and what has not>
+```
+
+## Rules
+
+- Facts only — never claim something was tested or finished if it wasn't.
+- No secrets, tokens or passwords in the file.
+- For study or tutoring sessions, record: subject, topic reached, which questions the user got wrong, and what to drill next.
+
+## Automatic trigger setup
+
+Skills cannot watch usage on their own, so the automatic trigger uses two small Python (stdlib-only) scripts in `scripts/`:
+
+| Script | Runs as | What it does |
+|---|---|---|
+| `usage_statusline.py` | Claude Code `statusLine` | Reads `rate_limits.five_hour` / `rate_limits.seven_day` from the status-line JSON, shows `5h: NN% \| wk: NN%`, and saves the numbers to `~/.claude/usage-state.json`. |
+| `handoff_check.py` | `UserPromptSubmit` + `PostToolUse` hooks | Reads that file; at 5-hour ≥ 95% or weekly ≥ 98% it injects a reminder telling Claude to run this skill. Fires once per session per usage window; ignores readings older than 10 minutes. |
+| `install_hooks.py` | one-time setup | Merges the hooks and status line into `~/.claude/settings.json` (backs it up first; keeps an existing status line unless `--force-statusline`). |
+
+```bash
+# from the installed skill folder, e.g. ~/.claude/skills/handoff
+python scripts/install_hooks.py              # install
+python scripts/install_hooks.py --dry-run    # print the merged settings, change nothing
+python scripts/install_hooks.py --uninstall  # remove the hooks / status line it added
+```
+
+Smoke test (only writes `~/.claude/usage-state.json` and `~/.claude/handoff-fired.json`):
+
+```bash
+echo '{"rate_limits":{"five_hour":{"used_percentage":96},"seven_day":{"used_percentage":40}}}' | python scripts/usage_statusline.py
+echo '{"session_id":"smoke","hook_event_name":"PostToolUse"}' | python scripts/handoff_check.py
+```
+
+Thresholds: environment variables `HANDOFF_THRESHOLD` (5-hour, default 95) and `HANDOFF_WEEKLY_THRESHOLD` (weekly, default 98).
+
+Limits: the hook only knows what the status line saw, so it works where Claude Code renders a status line (the terminal CLI). Where no status line runs (e.g. some desktop/IDE hosts), the skill falls back to Claude checking `get_usage` itself during long tasks.
