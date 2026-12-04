@@ -10,22 +10,23 @@ Tells the model to run the handoff skill and recommend a NEW session only when:
    Code) or from the rate_limits that Codex records in its rollout file:
    5-hour >= HANDOFF_THRESHOLD (98) or weekly >= HANDOFF_WEEKLY_THRESHOLD (97).
    Fires once per session per usage window.
-2. The context window is nearly full: >= HANDOFF_CONTEXT_PCT (90) percent, from
+2. The context window is nearly full: >= HANDOFF_CONTEXT_PCT percent, from
    the status line (Claude Code), the rollout's model_context_window (Codex) or
-   HANDOFF_CONTEXT_WINDOW (tokens, if set). Fires once per session.
+   HANDOFF_CONTEXT_WINDOW (tokens, if set). Off by default (auto-compact keeps
+   long chats cheap); set HANDOFF_CONTEXT_PCT > 0 to enable. Fires once per session.
 3. A continued session is worth replacing: it was resumed, or the user came back
    after HANDOFF_IDLE_MINUTES (60), AND its context (measured from the
    transcript) is >= HANDOFF_CONTEXT_TOKENS (100000) and at least
    HANDOFF_CONTEXT_RATIO (2) times what a fresh session would start with.
 
-A session that simply keeps working is not interrupted for growing large; only
-2 above applies to it. The context messages quote measured numbers (current
+A session that simply keeps working is not interrupted for growing large (only
+2 above applies to it, and only if enabled). The context messages quote measured numbers (current
 context vs. what this session started with), so Claude can tell the user how much
 cheaper a new session is instead of asserting it.
 
 If nothing fires and this is Claude without a fresh status-line reading (e.g. the
 desktop app, where no status line runs), it instead asks the model, at most every
-HANDOFF_USAGE_POLL_MINUTES (20), to check plan usage and context with get_usage.
+HANDOFF_USAGE_POLL_MINUTES (20), to check plan usage (and context, if 2 is enabled) with get_usage.
 Sessions not seen for HANDOFF_STATE_KEEP_DAYS (14) are pruned from the state file.
 """
 from __future__ import annotations
@@ -269,7 +270,8 @@ def context_hit(hook_input: dict, sess: dict, now_ms: int, m: dict | None = None
 
     reason = None
     pct = context_pct(hook_input, m)
-    if pct is not None and pct >= _env("HANDOFF_CONTEXT_PCT", 90) and not sess.get("ctxFull"):
+    ctx_limit = _env("HANDOFF_CONTEXT_PCT", 0)  # off by default: auto-compact handles full chats
+    if ctx_limit > 0 and pct is not None and pct >= ctx_limit and not sess.get("ctxFull"):
         sess["ctxFull"] = True
         reason = f"This session's context window is {round(pct)}% full"
     else:
@@ -402,14 +404,17 @@ def usage_poll(hook_input: dict, sess: dict, now_ms: int, m: dict | None) -> str
     sess["usagePoll"] = now_ms
     five = round(_env("HANDOFF_THRESHOLD", 98))
     week = round(_env("HANDOFF_WEEKLY_THRESHOLD", 97))
-    ctx = round(_env("HANDOFF_CONTEXT_PCT", 90))
+    ctx = _env("HANDOFF_CONTEXT_PCT", 0)
+    limits = f"the 5-hour window is at or above {five}% or the weekly window at or above {week}%"
+    if ctx > 0:
+        limits = (f"the 5-hour window is at or above {five}%, the weekly window at or above "
+                  f"{week}%, or context.percentUsed at or above {round(ctx)}%")
     sid = hook_input.get("session_id") or "unknown"
     return (
         "Handoff check: plan usage isn't visible to the hook here (no status line runs in this "
         "host). If you have the mcp__ccd_session_mgmt__get_usage tool (load it with ToolSearch "
-        "'select:mcp__ccd_session_mgmt__get_usage' if it is deferred), call it now. If the "
-        f"5-hour window is at or above {five}%, the weekly window at or above {week}%, or "
-        f"context.percentUsed at or above {ctx}%, run the handoff skill before more work and "
+        "'select:mcp__ccd_session_mgmt__get_usage' if it is deferred), call it now. If "
+        f"{limits}, run the handoff skill before more work and "
         "recommend a NEW session (say when a limit resets). Otherwise, or without that tool, "
         "don't write a note or suggest a new session: carry on and don't mention this check to "
         f"the user. Session id for a note's 'Session:' line: {sid}."

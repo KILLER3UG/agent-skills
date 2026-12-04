@@ -56,10 +56,13 @@ class TestHandoff(unittest.TestCase):
         self.assertIn("mcp__ccd_session_mgmt__get_usage", msg)
         self.assertIn("5-hour window is at or above 98%", msg)
         self.assertIn("weekly window at or above 97%", msg)
-        self.assertIn("context.percentUsed at or above 90%", msg)
+        self.assertNotIn("context.percentUsed", msg)  # context trigger is off by default
         self.assertIn("Session id for a note's 'Session:' line: d", msg)
         self.assertIsNone(handoff_check.check(ev, now_ms=now + 19 * 60_000))
         self.assertIsNotNone(handoff_check.check(ev, now_ms=now + 21 * 60_000))
+        os.environ["HANDOFF_CONTEXT_PCT"] = "90"
+        msg = self._ctx(handoff_check.check(ev, now_ms=now + 42 * 60_000))
+        self.assertIn("context.percentUsed at or above 90%", msg)
 
     def test_usage_poll_uses_custom_thresholds(self):
         os.environ["HANDOFF_USAGE_POLL_MINUTES"] = "20"
@@ -188,7 +191,15 @@ class TestHandoff(unittest.TestCase):
         startup = {"session_id": "n", "transcript_path": t, "hook_event_name": "SessionStart", "source": "startup"}
         self.assertIsNone(handoff_check.check(startup))
 
+    def test_full_context_window_is_silent_by_default(self):
+        os.environ["HANDOFF_CONTEXT_WINDOW"] = "125000"
+        t = self._transcript(30_000, 120_000)  # 96%
+        self.assertIsNone(handoff_check.check({"session_id": "q", "transcript_path": t}))
+        self._record(10, 10, ctx=96, sid="q2")
+        self.assertIsNone(handoff_check.check({"session_id": "q2", "transcript_path": t}))
+
     def test_context_window_nearly_full_fires_once_with_numbers(self):
+        os.environ["HANDOFF_CONTEXT_PCT"] = "90"
         os.environ["HANDOFF_CONTEXT_WINDOW"] = "200000"
         t = self._transcript(30_000, 170_000)  # 85%
         self.assertIsNone(handoff_check.check({"session_id": "c", "transcript_path": t}))
@@ -201,6 +212,7 @@ class TestHandoff(unittest.TestCase):
         self.assertIsNone(handoff_check.check({"session_id": "c", "transcript_path": t}))
 
     def test_context_pct_from_statusline_only_for_same_session(self):
+        os.environ["HANDOFF_CONTEXT_PCT"] = "90"
         t = self._transcript(30_000, 60_000)
         self._record(10, 10, ctx=96, sid="other")
         self.assertIsNone(handoff_check.check({"session_id": "me", "transcript_path": t}))
@@ -231,6 +243,7 @@ class TestHandoff(unittest.TestCase):
         now = int(time.time() * 1000)
         ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now / 1000 - 30))
         t = self._transcript(30_000, 120_000, ts=ts)
+        os.environ["HANDOFF_CONTEXT_PCT"] = "90"
         os.environ["HANDOFF_CONTEXT_WINDOW"] = "125000"  # 96% full while working
         out = handoff_check.check({"session_id": "w", "transcript_path": t}, now_ms=now)
         msg = out["hookSpecificOutput"]["additionalContext"]
@@ -287,6 +300,7 @@ class TestHandoff(unittest.TestCase):
                          "model_context_window": 125_000},
                 "rate_limits": {"primary": {"used_percent": five, "window_minutes": 300, "resets_at": 1796416200},
                                 "secondary": {"used_percent": week, "window_minutes": 10080, "resets_at": 1796551200}}}}
+        os.environ["HANDOFF_CONTEXT_PCT"] = "90"
         t = self._write("rollout.jsonl", [{"type": "session_meta", "payload": {}}, tc(20_000, 0), tc(120_000, 118_000, five=99)])
         m = handoff_check.scan_transcript(t)
         self.assertEqual((m["harness"], m["start"], m["current"]), ("codex", 20_000, 120_000))
