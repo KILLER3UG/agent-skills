@@ -15,20 +15,26 @@ import install_hooks  # noqa: E402
 import usage_statusline  # noqa: E402
 
 
-def _status(five=None, week=None):
+def _status(five=None, week=None, ctx=None, sid=None):
     rl = {}
     if five is not None:
         rl["five_hour"] = {"used_percentage": five, "resets_at": 1796416200}
     if week is not None:
         rl["seven_day"] = {"used_percentage": week, "resets_at": 1796551200}
-    return {"model": {"display_name": "M"}, "rate_limits": rl}
+    data = {"model": {"display_name": "M"}, "rate_limits": rl}
+    if ctx is not None:
+        data["context_window"] = {"used_percentage": ctx}
+    if sid is not None:
+        data["session_id"] = sid
+    return data
 
 
 class TestHandoff(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         os.environ["HANDOFF_STATE_DIR"] = self.tmp.name
-        for k in ("HANDOFF_THRESHOLD", "HANDOFF_WEEKLY_THRESHOLD", "HANDOFF_STATE_KEEP_DAYS"):
+        for k in ("HANDOFF_THRESHOLD", "HANDOFF_WEEKLY_THRESHOLD", "HANDOFF_STATE_KEEP_DAYS",
+                  "HANDOFF_CONTEXT_WINDOW", "HANDOFF_CONTEXT_PCT"):
             os.environ.pop(k, None)
         # Most tests check the other triggers; the usage poll has its own tests below.
         os.environ["HANDOFF_USAGE_POLL_MINUTES"] = "0"
@@ -48,8 +54,9 @@ class TestHandoff(unittest.TestCase):
         ev = {"session_id": "d", "transcript_path": t, "hook_event_name": "UserPromptSubmit"}
         msg = self._ctx(handoff_check.check(ev, now_ms=now))
         self.assertIn("mcp__ccd_session_mgmt__get_usage", msg)
-        self.assertIn("95%", msg)
-        self.assertIn("98%", msg)
+        self.assertIn("5-hour window is at or above 98%", msg)
+        self.assertIn("weekly window at or above 97%", msg)
+        self.assertIn("context.percentUsed at or above 95%", msg)
         self.assertIn("Session id for a note's 'Session:' line: d", msg)
         self.assertIsNone(handoff_check.check(ev, now_ms=now + 19 * 60_000))
         self.assertIsNotNone(handoff_check.check(ev, now_ms=now + 21 * 60_000))
@@ -87,7 +94,8 @@ class TestHandoff(unittest.TestCase):
     def test_usage_poll_yields_to_real_trigger(self):
         os.environ["HANDOFF_USAGE_POLL_MINUTES"] = "20"
         t = self._transcript(30_000, 120_000)
-        msg = self._ctx(handoff_check.check({"session_id": "y", "transcript_path": t}))
+        msg = self._ctx(handoff_check.check({"session_id": "y", "transcript_path": t,
+                                             "hook_event_name": "SessionStart", "source": "resume"}))
         self.assertIn("~120k", msg)
         self.assertNotIn("get_usage", msg)
 
@@ -108,34 +116,34 @@ class TestHandoff(unittest.TestCase):
         handoff_check.check({"session_id": "new"}, now_ms=now + 15 * day)
         self.assertEqual(sorted(json.loads(state_file.read_text())), ["new"])
 
-    def _record(self, five=None, week=None, age_ms=0):
-        usage = usage_statusline.parse(_status(five, week))
+    def _record(self, five=None, week=None, age_ms=0, ctx=None, sid=None):
+        usage = usage_statusline.parse(_status(five, week, ctx, sid))
         state = {**usage, "updated": int(time.time() * 1000) - age_ms}
         (Path(self.tmp.name) / "usage-state.json").write_text(json.dumps(state))
 
     def test_statusline_render(self):
-        data = _status(96, 40)
+        data = _status(98, 40)
         line = usage_statusline.render(data, usage_statusline.parse(data))
-        self.assertIn("5h: 96% ⚠", line)
+        self.assertIn("5h: 98% ⚠", line)
         self.assertIn("wk: 40%", line)
         self.assertIn("HANDOFF", line)
 
     def test_below_thresholds_no_fire(self):
-        self._record(94, 97)
+        self._record(97, 96)
         self.assertIsNone(handoff_check.check({"session_id": "s"}))
 
     def test_five_hour_fires_once(self):
-        self._record(95, 10)
+        self._record(98, 10)
         out = handoff_check.check({"session_id": "s", "hook_event_name": "UserPromptSubmit"})
-        self.assertIn("5-hour usage at 95%", out["hookSpecificOutput"]["additionalContext"])
+        self.assertIn("5-hour usage at 98%", out["hookSpecificOutput"]["additionalContext"])
         self.assertEqual(out["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit")
         self.assertIsNone(handoff_check.check({"session_id": "s"}))
 
     def test_weekly_fires_then_five_hour_still_fires(self):
-        self._record(40, 98)
+        self._record(40, 97)
         out = handoff_check.check({"session_id": "s"})
-        self.assertIn("weekly usage at 98%", out["hookSpecificOutput"]["additionalContext"])
-        self._record(96, 98)
+        self.assertIn("weekly usage at 97%", out["hookSpecificOutput"]["additionalContext"])
+        self._record(99, 97)
         out = handoff_check.check({"session_id": "s"})
         msg = out["hookSpecificOutput"]["additionalContext"]
         self.assertIn("5-hour", msg)
@@ -164,22 +172,40 @@ class TestHandoff(unittest.TestCase):
         t = self._transcript(30_000, 90_000)
         self.assertIsNone(handoff_check.check({"session_id": "c", "transcript_path": t}))
 
-    def test_context_not_worth_switching_with_heavy_baseline(self):
+    def test_resume_not_worth_switching_with_heavy_baseline(self):
+        resume = {"hook_event_name": "SessionStart", "source": "resume"}
         t = self._transcript(75_000, 140_000)  # new session ~78k: under 2x cheaper
-        self.assertIsNone(handoff_check.check({"session_id": "h", "transcript_path": t}))
+        self.assertIsNone(handoff_check.check({"session_id": "h", "transcript_path": t, **resume}))
         t = self._transcript(75_000, 160_000)
-        self.assertIsNotNone(handoff_check.check({"session_id": "h", "transcript_path": t}))
+        self.assertIsNotNone(handoff_check.check({"session_id": "h", "transcript_path": t, **resume}))
 
-    def test_context_crossing_fires_with_numbers_then_every_step(self):
-        t = self._transcript(30_000, 120_000)
-        out = handoff_check.check({"session_id": "c", "transcript_path": t})
-        msg = out["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("~120k", msg)
+    def test_working_session_not_interrupted_for_growing(self):
+        for i, cur in enumerate((120_000, 160_000, 250_000, 400_000)):
+            t = self._transcript(30_000, cur)
+            ev = {"session_id": "c", "transcript_path": t,
+                  "hook_event_name": "PostToolUse" if i % 2 else "UserPromptSubmit"}
+            self.assertIsNone(handoff_check.check(ev))
+        startup = {"session_id": "n", "transcript_path": t, "hook_event_name": "SessionStart", "source": "startup"}
+        self.assertIsNone(handoff_check.check(startup))
+
+    def test_context_window_nearly_full_fires_once_with_numbers(self):
+        os.environ["HANDOFF_CONTEXT_WINDOW"] = "200000"
+        t = self._transcript(30_000, 180_000)  # 90%
+        self.assertIsNone(handoff_check.check({"session_id": "c", "transcript_path": t}))
+        t = self._transcript(30_000, 190_000)  # 95%
+        msg = self._ctx(handoff_check.check({"session_id": "c", "transcript_path": t}))
+        self.assertIn("95% full", msg)
+        self.assertIn("~190k", msg)
         self.assertIn("~30k", msg)
         self.assertIn("NEW session", msg)
         self.assertIsNone(handoff_check.check({"session_id": "c", "transcript_path": t}))
-        t = self._transcript(30_000, 160_000)
-        self.assertIsNotNone(handoff_check.check({"session_id": "c", "transcript_path": t}))
+
+    def test_context_pct_from_statusline_only_for_same_session(self):
+        t = self._transcript(30_000, 60_000)
+        self._record(10, 10, ctx=96, sid="other")
+        self.assertIsNone(handoff_check.check({"session_id": "me", "transcript_path": t}))
+        self._record(10, 10, ctx=96, sid="me")
+        self.assertIn("96% full", self._ctx(handoff_check.check({"session_id": "me", "transcript_path": t})))
 
     def test_context_fires_on_resume_even_if_already_reminded(self):
         t = self._transcript(30_000, 120_000)
@@ -192,7 +218,7 @@ class TestHandoff(unittest.TestCase):
         t = self._transcript(30_000, 120_000)
         now = int(time.time() * 1000)
         ev = {"session_id": "i", "transcript_path": t, "hook_event_name": "UserPromptSubmit"}
-        self.assertIsNotNone(handoff_check.check(ev, now_ms=now))
+        self.assertIsNone(handoff_check.check(ev, now_ms=now))
         self.assertIsNone(handoff_check.check(ev, now_ms=now + 5 * 60_000))
         out = handoff_check.check(ev, now_ms=now + 3 * 3600_000)
         self.assertIn("came back", out["hookSpecificOutput"]["additionalContext"])
@@ -205,6 +231,7 @@ class TestHandoff(unittest.TestCase):
         now = int(time.time() * 1000)
         ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now / 1000 - 30))
         t = self._transcript(30_000, 120_000, ts=ts)
+        os.environ["HANDOFF_CONTEXT_WINDOW"] = "125000"  # 96% full while working
         out = handoff_check.check({"session_id": "w", "transcript_path": t}, now_ms=now)
         msg = out["hookSpecificOutput"]["additionalContext"]
         self.assertIn("cache hit rate", msg)
@@ -224,7 +251,7 @@ class TestHandoff(unittest.TestCase):
         cwd.mkdir()
         (cwd / "HANDOFF.md").write_text("# Handoff - other task\n_Session: someone-else_\n")
         (cwd / "HANDOFF-mine.md").write_text("# Handoff - mine\n_Session: me-123_\n")
-        self._record(96, 10)
+        self._record(99, 10)
         out = handoff_check.check({"session_id": "me-123", "cwd": str(cwd)})
         msg = out["hookSpecificOutput"]["additionalContext"]
         self.assertIn("Session id for the note's 'Session:' line: me-123", msg)
@@ -240,16 +267,18 @@ class TestHandoff(unittest.TestCase):
         def tc(inp, cached, five=10.0, week=10.0):
             return {"timestamp": "2000-01-01T00:00:00Z", "type": "event_msg", "payload": {
                 "type": "token_count",
-                "info": {"last_token_usage": {"input_tokens": inp, "cached_input_tokens": cached}},
+                "info": {"last_token_usage": {"input_tokens": inp, "cached_input_tokens": cached},
+                         "model_context_window": 125_000},
                 "rate_limits": {"primary": {"used_percent": five, "window_minutes": 300, "resets_at": 1796416200},
                                 "secondary": {"used_percent": week, "window_minutes": 10080, "resets_at": 1796551200}}}}
-        t = self._write("rollout.jsonl", [{"type": "session_meta", "payload": {}}, tc(20_000, 0), tc(120_000, 118_000, five=96)])
+        t = self._write("rollout.jsonl", [{"type": "session_meta", "payload": {}}, tc(20_000, 0), tc(120_000, 118_000, five=99)])
         m = handoff_check.scan_transcript(t)
         self.assertEqual((m["harness"], m["start"], m["current"]), ("codex", 20_000, 120_000))
         out = handoff_check.check({"session_id": "cx", "transcript_path": t,
                                    "hook_event_name": "UserPromptSubmit"})
         msg = out["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("5-hour usage at 96%", msg)
+        self.assertIn("5-hour usage at 99%", msg)
+        self.assertIn("96% full", msg)  # from Codex's model_context_window
         self.assertIn("~120k", msg)
 
     def test_gemini_chat_record_and_event_alias(self):

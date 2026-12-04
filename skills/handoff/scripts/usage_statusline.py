@@ -1,7 +1,8 @@
 """Claude Code status line: show 5-hour / weekly plan usage and record it for handoff_check.py.
 
 Claude Code pipes a JSON object on stdin; plan usage lives in
-rate_limits.five_hour and rate_limits.seven_day ({used_percentage, resets_at}).
+rate_limits.five_hour and rate_limits.seven_day ({used_percentage, resets_at}) and
+this session's context fill in context_window.used_percentage.
 """
 from __future__ import annotations
 
@@ -11,8 +12,8 @@ import sys
 import time
 from pathlib import Path
 
-FIVE_HOUR = float(os.environ.get("HANDOFF_THRESHOLD", 95))
-WEEKLY = float(os.environ.get("HANDOFF_WEEKLY_THRESHOLD", 98))
+FIVE_HOUR = float(os.environ.get("HANDOFF_THRESHOLD", 98))
+WEEKLY = float(os.environ.get("HANDOFF_WEEKLY_THRESHOLD", 97))
 
 
 def state_dir() -> Path:
@@ -37,7 +38,11 @@ def parse(data: dict) -> dict:
     fh = rl.get("five_hour") or rl.get("fiveHour") or {}
     wk = rl.get("seven_day") or rl.get("sevenDay") or rl.get("weekly") or {}
     keys = ("used_percentage", "usedPercentage", "percent_used")
+    ctx = data.get("context_window") or {}
     return {
+        # Context is per session; plan usage is per account.
+        "sessionId": data.get("session_id"),
+        "contextPct": _num(ctx, *keys) if isinstance(ctx, dict) else None,
         "fiveHourPct": _num(fh, *keys),
         "resetsAt": fh.get("resets_at", fh.get("resetsAt")),
         "weeklyPct": _num(wk, *keys),

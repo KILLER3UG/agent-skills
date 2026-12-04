@@ -4,27 +4,29 @@ Events: SessionStart + UserPromptSubmit + PostToolUse (Claude Code, Codex) or
 SessionStart + BeforeAgent + AfterTool (Gemini CLI). All three accept the same
 reply: {"hookSpecificOutput": {"hookEventName": ..., "additionalContext": ...}}.
 
-Tells the model to run the handoff skill and recommend a NEW session when either:
+Tells the model to run the handoff skill and recommend a NEW session only when:
 
 1. Plan usage is near a limit: from usage_statusline.py's state file (Claude
    Code) or from the rate_limits that Codex records in its rollout file:
-   5-hour >= HANDOFF_THRESHOLD (95) or weekly >= HANDOFF_WEEKLY_THRESHOLD (98).
+   5-hour >= HANDOFF_THRESHOLD (98) or weekly >= HANDOFF_WEEKLY_THRESHOLD (97).
    Fires once per session per usage window.
-2. This session's context is large (measured from the transcript's real token
-   usage) >= HANDOFF_CONTEXT_TOKENS (100000) AND at least HANDOFF_CONTEXT_RATIO (2)
-   times what a fresh session would start with. Fires when it first crosses the
-   threshold, again every HANDOFF_CONTEXT_STEP (50000) more tokens, when the
-   session is resumed, and when the user comes back after
-   HANDOFF_IDLE_MINUTES (60) without sending a message.
+2. The context window is nearly full: >= HANDOFF_CONTEXT_PCT (95) percent, from
+   the status line (Claude Code), the rollout's model_context_window (Codex) or
+   HANDOFF_CONTEXT_WINDOW (tokens, if set). Fires once per session.
+3. A continued session is worth replacing: it was resumed, or the user came back
+   after HANDOFF_IDLE_MINUTES (60), AND its context (measured from the
+   transcript) is >= HANDOFF_CONTEXT_TOKENS (100000) and at least
+   HANDOFF_CONTEXT_RATIO (2) times what a fresh session would start with.
 
-If neither fires and this is Claude without a fresh status-line reading (e.g. the
+A session that simply keeps working is not interrupted for growing large; only
+2 above applies to it. The context messages quote measured numbers (current
+context vs. what this session started with), so Claude can tell the user how much
+cheaper a new session is instead of asserting it.
+
+If nothing fires and this is Claude without a fresh status-line reading (e.g. the
 desktop app, where no status line runs), it instead asks the model, at most every
-HANDOFF_USAGE_POLL_MINUTES (20), to check plan usage with get_usage itself.
+HANDOFF_USAGE_POLL_MINUTES (20), to check plan usage and context with get_usage.
 Sessions not seen for HANDOFF_STATE_KEEP_DAYS (14) are pruned from the state file.
-
-The context message quotes measured numbers (current context vs. what this
-session started with), so Claude can tell the user how much cheaper a new
-session is instead of asserting it.
 """
 from __future__ import annotations
 
@@ -123,7 +125,8 @@ def _usage_entry(line: str) -> dict | None:
         return {"harness": "codex", "total": _i(last.get("input_tokens")),
                 "read": _i(last.get("cached_input_tokens")),
                 "write": _i(last.get("cache_write_input_tokens")), "timestamp": ts,
-                "rate_limits": payload.get("rate_limits")}
+                "rate_limits": payload.get("rate_limits"),
+                "window": _i((payload.get("info") or {}).get("model_context_window"))}
 
     # Gemini CLI chat record: {"type": "gemini", "tokens": {input, cached, output, ...}}
     tokens = entry.get("tokens")
@@ -167,7 +170,8 @@ def scan_transcript(transcript_path: str | None, tail_bytes: int = 2_000_000) ->
     tot = sum(u["total"] for u in recent) or 1
     hit = sum(u["read"] for u in recent) / tot if recent else 0.0
     return {"harness": first["harness"], "start": first["total"], "current": last["total"],
-            "hit_rate": hit, "last_ts": last["timestamp"], "rate_limits": rate_limits}
+            "hit_rate": hit, "last_ts": last["timestamp"], "rate_limits": rate_limits,
+            "window": last.get("window") or 0}
 
 
 def context_tokens(transcript_path: str | None, tail_bytes: int = 2_000_000) -> tuple[int, int] | None:
@@ -228,7 +232,7 @@ def usage_hits(seen: dict, rate_limits=None) -> list[str]:
                    (s.get("weeklyPct"), "weekly", s.get("weeklyResetsAt"), True)]
     out = []
     for pct, label, reset, day in windows:
-        limit = _env("HANDOFF_WEEKLY_THRESHOLD", 98) if day else _env("HANDOFF_THRESHOLD", 95)
+        limit = _env("HANDOFF_WEEKLY_THRESHOLD", 97) if day else _env("HANDOFF_THRESHOLD", 98)
         key = f"{'wk' if day else '5h' if label == '5-hour' else label}|{reset}"
         if pct is not None and pct >= limit and key not in seen:
             seen[key] = True
@@ -236,9 +240,18 @@ def usage_hits(seen: dict, rate_limits=None) -> list[str]:
     return out
 
 
+def context_pct(hook_input: dict, m: dict) -> float | None:
+    """How full this session's context window is, in percent, or None if unknown."""
+    s = fresh_usage_state()
+    sid = hook_input.get("session_id")
+    if s and s.get("contextPct") is not None and sid and s.get("sessionId") == sid:
+        return float(s["contextPct"])
+    window = _env("HANDOFF_CONTEXT_WINDOW", 0) or m.get("window") or 0
+    return 100.0 * m["current"] / window if window > 0 else None
+
+
 def context_hit(hook_input: dict, sess: dict, now_ms: int, m: dict | None = None) -> str | None:
     limit = _env("HANDOFF_CONTEXT_TOKENS", 100_000)
-    step = max(1.0, _env("HANDOFF_CONTEXT_STEP", 50_000))
     idle_ms = _env("HANDOFF_IDLE_MINUTES", 60) * 60_000
     event = hook_input.get("hook_event_name") or ""
     event = EVENT_ALIASES.get(event, event)
@@ -253,21 +266,20 @@ def context_hit(hook_input: dict, sess: dict, now_ms: int, m: dict | None = None
         return None
     start, cur = m["start"], m["current"]
     fresh = start + HANDOFF_FILE_TOKENS
-    # Only worth switching when a new session is clearly cheaper per message.
-    limit = max(limit, _env("HANDOFF_CONTEXT_RATIO", 2) * fresh)
-    if cur < limit:
-        sess["bucket"] = 0
-        return None
 
-    bucket = int((cur - limit) // step) + 1
     reason = None
-    if event == "SessionStart" and hook_input.get("source") in ("resume", "startup"):
-        reason = "This conversation was just resumed"
-    elif event == "UserPromptSubmit" and last_prompt and now_ms - last_prompt > idle_ms:
-        reason = f"The user came back after {round((now_ms - last_prompt) / 60_000)} min"
-    elif bucket > sess.get("bucket", 0):
-        reason = "This session has grown large"
-    sess["bucket"] = max(bucket, sess.get("bucket", 0))
+    pct = context_pct(hook_input, m)
+    if pct is not None and pct >= _env("HANDOFF_CONTEXT_PCT", 95) and not sess.get("ctxFull"):
+        sess["ctxFull"] = True
+        reason = f"This session's context window is {round(pct)}% full"
+    else:
+        # A continued session: only worth replacing when a new one is clearly cheaper per message.
+        if cur < max(limit, _env("HANDOFF_CONTEXT_RATIO", 2) * fresh):
+            return None
+        if event == "SessionStart" and hook_input.get("source") == "resume":
+            reason = "This conversation was just resumed"
+        elif event == "UserPromptSubmit" and last_prompt and now_ms - last_prompt > idle_ms:
+            reason = f"The user came back after {round((now_ms - last_prompt) / 60_000)} min"
     if not reason:
         return None
 
@@ -278,7 +290,7 @@ def context_hit(hook_input: dict, sess: dict, now_ms: int, m: dict | None = None
     last_ms = _ts_ms(m["last_ts"])
     gap_ms = now_ms - last_ms if last_ms else None
     # Cold = the prompt cache expired, so the whole context gets re-written at full price.
-    cold = gap_ms > ttl_ms if gap_ms is not None else reason != "This session has grown large"
+    cold = gap_ms > ttl_ms if gap_ms is not None else not reason.startswith("This session's context window")
 
     head = (
         f"{reason}: its context is {_k(cur)} tokens and EVERY message re-sends all of it "
@@ -366,17 +378,19 @@ def usage_poll(hook_input: dict, sess: dict, now_ms: int, m: dict | None) -> str
     if last is not None and now_ms - last < every_ms:
         return None
     sess["usagePoll"] = now_ms
-    five = round(_env("HANDOFF_THRESHOLD", 95))
-    week = round(_env("HANDOFF_WEEKLY_THRESHOLD", 98))
+    five = round(_env("HANDOFF_THRESHOLD", 98))
+    week = round(_env("HANDOFF_WEEKLY_THRESHOLD", 97))
+    ctx = round(_env("HANDOFF_CONTEXT_PCT", 95))
     sid = hook_input.get("session_id") or "unknown"
     return (
         "Handoff check: plan usage isn't visible to the hook here (no status line runs in this "
         "host). If you have the mcp__ccd_session_mgmt__get_usage tool (load it with ToolSearch "
         "'select:mcp__ccd_session_mgmt__get_usage' if it is deferred), call it now. If the "
-        f"5-hour window is at or above {five}% or the weekly window at or above {week}%, run the "
-        "handoff skill before more work and recommend a NEW session (say when the limit resets). "
-        "Otherwise, or if you don't have that tool, carry on and don't mention this check to the "
-        f"user. Session id for a note's 'Session:' line: {sid}."
+        f"5-hour window is at or above {five}%, the weekly window at or above {week}%, or "
+        f"context.percentUsed at or above {ctx}%, run the handoff skill before more work and "
+        "recommend a NEW session (say when a limit resets). Otherwise, or without that tool, "
+        "don't write a note or suggest a new session: carry on and don't mention this check to "
+        f"the user. Session id for a note's 'Session:' line: {sid}."
     )
 
 
