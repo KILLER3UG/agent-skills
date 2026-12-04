@@ -1,6 +1,6 @@
 ---
 name: handoff
-description: Write a handoff note (HANDOFF.md) so a fresh session can pick up exactly where this one stopped. Use when the user types /handoff, asks for a handoff/continuation note, or when a reminder says the 5-hour usage limit is at or above 95% or the weekly limit is at or above 98% (or context is nearly full). Also use proactively during long tasks if get_usage shows the 5-hour limit at 95%+ or the weekly limit at 98%+.
+description: Write a handoff note (HANDOFF.md) so a fresh session can pick up exactly where this one stopped. Use when the user types /handoff, asks for a handoff/continuation note, or when a reminder says the 5-hour usage limit is at or above 95% or the weekly limit is at or above 98%, or that this session's context is large (e.g. on resume or after a long break). Also use proactively during long tasks if get_usage shows the 5-hour limit at 95%+ or the weekly limit at 98%+.
 ---
 
 # Handoff
@@ -11,13 +11,16 @@ Goal: before the 5-hour or weekly usage limit (or context window) runs out, leav
 
 Every turn re-sends the whole conversation so far, so a long session costs more tokens per message the longer it runs — the same question costs far more at turn 200 than at turn 5, and burns the remaining 5-hour/weekly budget fastest exactly when it is lowest. A fresh session that reads a ~80-line `HANDOFF.md` starts small and stays cheap. So after the handoff, **recommend switching to a new session instead of continuing here** — even after the limit resets, starting fresh from the note is cheaper than resuming this long conversation.
 
+Don't assert this — **show the numbers**. The hook reminder quotes the measured context size (from the transcript's real token usage) and what this session started with; repeat them to the user, e.g. *"This chat is ~150k tokens and every message re-sends all of it; a new session from HANDOFF.md starts near ~33k, so each message costs about 5x less."* Without a hook, get the current size from `get_usage` (`context.tokensUsed`) when available. If a new session would not be at least ~2x cheaper (the chat is still small), don't push for a switch.
+
 > **Automatic trigger (Claude Code):** run `python scripts/install_hooks.py` from this skill's folder once. It adds a status line that records plan usage and a hook that tells Claude to run this skill at 5-hour ≥ 95% or weekly ≥ 98%. See [Automatic trigger setup](#automatic-trigger-setup).
 
 ## When this fires
 
 - The user asks (`/handoff`, "make a handoff", "save where we are").
 - A hook reminder says `5-hour usage at NN%` (≥ 95%) or `weekly usage at NN%` (≥ 98%).
-- During a long multi-step task, if you have `mcp__ccd_session_mgmt__get_usage` available, check it every ~15 tool calls; if the "5-hour limit" window shows `percentUsed >= 95`, or the "Weekly · all models" window shows `percentUsed >= 98`, stop and run this skill.
+- A hook reminder says this session's context is large: it crossed ~100k tokens (and ≥ 2x a fresh start), grew another 50k, **was resumed**, or **the user came back after an hour+ break**. This is how a reopened old chat gets caught: the very first message after resuming triggers the reminder, so write/refresh the handoff and recommend a new session before continuing the long conversation.
+- During a long multi-step task, if you have `mcp__ccd_session_mgmt__get_usage` available, check it every ~15 tool calls; if the "5-hour limit" window shows `percentUsed >= 95`, the "Weekly · all models" window shows `percentUsed >= 98`, or `context.tokensUsed` is past ~100k and at least 2x where this session started, stop and run this skill.
 - When the weekly limit is the trigger, say in the handoff when it resets — the next session may not be able to start until then.
 
 ## Steps
@@ -74,7 +77,7 @@ Skills cannot watch usage on their own, so the automatic trigger uses two small 
 | Script | Runs as | What it does |
 |---|---|---|
 | `usage_statusline.py` | Claude Code `statusLine` | Reads `rate_limits.five_hour` / `rate_limits.seven_day` from the status-line JSON, shows `5h: NN% \| wk: NN%`, and saves the numbers to `~/.claude/usage-state.json`. |
-| `handoff_check.py` | `UserPromptSubmit` + `PostToolUse` hooks | Reads that file; at 5-hour ≥ 95% or weekly ≥ 98% it injects a reminder telling Claude to run this skill. Fires once per session per usage window; ignores readings older than 10 minutes. |
+| `handoff_check.py` | `SessionStart` + `UserPromptSubmit` + `PostToolUse` hooks | (1) Plan usage: at 5-hour ≥ 95% or weekly ≥ 98% (from that file; readings older than 10 min ignored) — once per session per window. (2) Context size, measured from the session transcript's real token usage (no status line needed): ≥ 100k **and** ≥ 2x what a fresh session starts with — fires on crossing, every +50k, on resume, and after a 60-min idle gap. The reminder quotes the measured numbers and tells Claude to write HANDOFF.md and recommend a new session. |
 | `install_hooks.py` | one-time setup | Merges the hooks and status line into `~/.claude/settings.json` (backs it up first; keeps an existing status line unless `--force-statusline`). |
 
 ```bash
@@ -91,6 +94,6 @@ echo '{"rate_limits":{"five_hour":{"used_percentage":96},"seven_day":{"used_perc
 echo '{"session_id":"smoke","hook_event_name":"PostToolUse"}' | python scripts/handoff_check.py
 ```
 
-Thresholds: environment variables `HANDOFF_THRESHOLD` (5-hour, default 95) and `HANDOFF_WEEKLY_THRESHOLD` (weekly, default 98).
+Thresholds (environment variables): `HANDOFF_THRESHOLD` (5-hour %, default 95), `HANDOFF_WEEKLY_THRESHOLD` (weekly %, default 98), `HANDOFF_CONTEXT_TOKENS` (default 100000), `HANDOFF_CONTEXT_RATIO` (default 2), `HANDOFF_CONTEXT_STEP` (default 50000), `HANDOFF_IDLE_MINUTES` (default 60).
 
-Limits: the hook only knows what the status line saw, so it works where Claude Code renders a status line (the terminal CLI). Where no status line runs (e.g. some desktop/IDE hosts), the skill falls back to Claude checking `get_usage` itself during long tasks.
+Limits: the plan-usage check only knows what the status line saw, so it works where Claude Code renders a status line (the terminal CLI); elsewhere the skill falls back to Claude checking `get_usage` itself. The context-size check reads the transcript directly, so it works wherever Claude Code runs hooks. A hook can only remind — it can't open a new session for the user; the user still chooses.

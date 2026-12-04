@@ -29,6 +29,7 @@ def merge(settings: dict, python: str = sys.executable, force_statusline: bool =
     hooks = settings.setdefault("hooks", {})
     check_cmd = _cmd("handoff_check.py", python)
     for event, group in (
+        ("SessionStart", {"hooks": [{"type": "command", "command": check_cmd}]}),
         ("UserPromptSubmit", {"hooks": [{"type": "command", "command": check_cmd}]}),
         ("PostToolUse", {"matcher": "*", "hooks": [{"type": "command", "command": check_cmd}]}),
     ):

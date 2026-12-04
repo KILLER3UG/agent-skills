@@ -72,12 +72,65 @@ class TestHandoff(unittest.TestCase):
         self._record(99, 99, age_ms=handoff_check.STALE_MS + 1000)
         self.assertIsNone(handoff_check.check({"session_id": "s"}))
 
+    def _transcript(self, *contexts, sidechain_big=False):
+        path = Path(self.tmp.name) / "t.jsonl"
+        lines = [json.dumps({"type": "user", "message": {"content": "hi"}})]
+        for c in contexts:
+            lines.append(json.dumps({"type": "assistant", "message": {"usage": {
+                "input_tokens": 2, "cache_creation_input_tokens": 1000, "cache_read_input_tokens": c - 1002}}}))
+        if sidechain_big:
+            lines.append(json.dumps({"isSidechain": True, "message": {"usage": {"input_tokens": 999999}}}))
+        path.write_text("\n".join(lines) + "\n")
+        return str(path)
+
+    def test_context_tokens_measured_and_sidechain_ignored(self):
+        t = self._transcript(30_000, 80_000, 150_000, sidechain_big=True)
+        self.assertEqual(handoff_check.context_tokens(t), (30_000, 150_000))
+
+    def test_context_small_no_fire(self):
+        t = self._transcript(30_000, 90_000)
+        self.assertIsNone(handoff_check.check({"session_id": "c", "transcript_path": t}))
+
+    def test_context_not_worth_switching_with_heavy_baseline(self):
+        t = self._transcript(75_000, 140_000)  # new session ~78k: under 2x cheaper
+        self.assertIsNone(handoff_check.check({"session_id": "h", "transcript_path": t}))
+        t = self._transcript(75_000, 160_000)
+        self.assertIsNotNone(handoff_check.check({"session_id": "h", "transcript_path": t}))
+
+    def test_context_crossing_fires_with_numbers_then_every_step(self):
+        t = self._transcript(30_000, 120_000)
+        out = handoff_check.check({"session_id": "c", "transcript_path": t})
+        msg = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("~120k", msg)
+        self.assertIn("~30k", msg)
+        self.assertIn("NEW session", msg)
+        self.assertIsNone(handoff_check.check({"session_id": "c", "transcript_path": t}))
+        t = self._transcript(30_000, 160_000)
+        self.assertIsNotNone(handoff_check.check({"session_id": "c", "transcript_path": t}))
+
+    def test_context_fires_on_resume_even_if_already_reminded(self):
+        t = self._transcript(30_000, 120_000)
+        handoff_check.check({"session_id": "r", "transcript_path": t})
+        out = handoff_check.check({"session_id": "r", "transcript_path": t,
+                                   "hook_event_name": "SessionStart", "source": "resume"})
+        self.assertIn("resumed", out["hookSpecificOutput"]["additionalContext"])
+
+    def test_context_fires_after_idle_gap(self):
+        t = self._transcript(30_000, 120_000)
+        now = int(time.time() * 1000)
+        ev = {"session_id": "i", "transcript_path": t, "hook_event_name": "UserPromptSubmit"}
+        self.assertIsNotNone(handoff_check.check(ev, now_ms=now))
+        self.assertIsNone(handoff_check.check(ev, now_ms=now + 5 * 60_000))
+        out = handoff_check.check(ev, now_ms=now + 3 * 3600_000)
+        self.assertIn("came back", out["hookSpecificOutput"]["additionalContext"])
+
     def test_install_merge_and_uninstall(self):
         settings = {"hooks": {"PostToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "other"}]}]}}
         merged, notes = install_hooks.merge(json.loads(json.dumps(settings)), python="python")
         merged, _ = install_hooks.merge(merged, python="python")  # idempotent
         self.assertEqual(len(merged["hooks"]["PostToolUse"]), 2)
         self.assertEqual(len(merged["hooks"]["UserPromptSubmit"]), 1)
+        self.assertEqual(len(merged["hooks"]["SessionStart"]), 1)
         self.assertIn("usage_statusline.py", merged["statusLine"]["command"])
         self.assertEqual(notes, [])
         self.assertEqual(install_hooks.unmerge(merged), settings)
