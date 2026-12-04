@@ -39,6 +39,8 @@ The weights are API list-price ratios for each provider; how subscription usage 
 
 1. **Stop starting new work.** Finish only the single edit you are in the middle of, if it is one call away; otherwise leave it and record it.
 2. **Gather facts cheaply** — from the conversation itself, not by re-reading the codebase. At most one quick command if needed (e.g. `git status --short` in a git repo).
+   - **Secure work that could vanish.** Uncommitted edits in a temp, scratchpad or other session-scoped folder can be wiped before the next session starts. If that's where they are, save them somewhere durable first, in one call: commit them to a WIP branch (`git switch -c wip/<task-slug> && git commit -am "WIP: <task>"`, no push unless the user already approved pushing) or write a patch next to the note (`git diff > HANDOFF-<task-slug>.patch`). Record which you did in **Files touched**. Uncommitted work inside a normal project folder can stay as it is; just record it.
+   - **Note the repo state** if it's a git repo: branch and `git rev-parse --short HEAD`, so the next session can tell if things moved.
    - **Collect the task list.** Take every item from this session's task/to-do list (Claude Code `TodoWrite`/`TaskList` or the desktop app's plan list, Codex `update_plan`, Gemini `write_todos`) with its status, plus anything the user asked for that never made it onto the list, and anything you promised to do later. Every task that isn't finished must end up in the note's **Tasks** section — never drop one silently.
 3. **Pick the file safely — look before you write.** First, **reuse your own note:** if this session already wrote a handoff and nothing was done since (typical when an old chat is resumed), don't rewrite it or re-read anything: skip to step 5 and point the user to that note. Each message in a long old chat is expensive, so keep this reply short. The hook reminder names the note and gives the line to paste. Otherwise, remember that several sessions often share one working directory, and each may write a handoff. Never overwrite a note you didn't write in this session.
    1. List what's there: every `HANDOFF*.md` in the working directory (e.g. `ls HANDOFF*.md` / `Get-ChildItem HANDOFF*.md`). The hook reminder also lists them and says which ones belong to this session.
@@ -67,6 +69,10 @@ _Written: <date time> · Session: <session id or unique tag> · Reason: <5-hour 
 
 ## Key decisions & context
 - <Decisions made with the user, constraints, preferences, gotchas discovered — the stuff not obvious from the files>
+- Repo state: <path> on <branch> @ <short commit>; uncommitted work: <none | WIP branch wip/... | HANDOFF-<task-slug>.patch | left in place>
+
+## Dead ends
+- <Approaches already tried that failed or were rejected, and why — so the next session doesn't retry them. "none" if none.>
 
 ## Files touched
 - `<absolute path>` — <what changed>
@@ -85,11 +91,11 @@ _Written: <date time> · Session: <session id or unique tag> · Reason: <5-hour 
 ## Resuming from a handoff note
 
 When a new session is told to continue from a `HANDOFF-*.md` note:
-1. Read the note. Put every `[~]` and `[ ]` line from **Tasks** into your task-list tool (the same tools as in step 2), keeping the order; mark the `[~]` one in progress.
+1. Read the note. **Check it is still true** before trusting it, in one quick call: in a git repo compare `git log -1 --oneline` / `git status --short` with the note's repo state, and check that the paths in **Files touched** still exist. If the commit moved, the files are gone, or a WIP branch/patch is mentioned, restore or reconcile first (e.g. re-apply `HANDOFF-<task-slug>.patch`, or redo lost edits from the note) and tell the user in one line what had changed. Read **Dead ends** and don't retry those approaches unless the user asks. Then put every `[~]` and `[ ]` line from **Tasks** into your task-list tool (the same tools as in step 2), keeping the order; mark the `[~]` one in progress.
 2. Ask the user anything listed under **Open questions** that blocks the first step; otherwise start on **Next steps** 1 right away.
 3. Don't write a new handoff or suggest yet another session just because this one gets long — only at the limits in [When this fires](#when-this-fires).
 4. If you later write your own handoff for the same work, it is a new note with your own `Session:` line (step 3) — don't edit the one you resumed from.
-5. **Delete the note when its work is done.** Once every task in the note's **Tasks** is actually finished (and verified where the note says how), nothing in **Open questions** is still waiting on the user, and nothing you were asked to add is left, delete the note you resumed from (e.g. `rm HANDOFF-<task-slug>.md` / `Remove-Item HANDOFF-<task-slug>.md`) and tell the user in one line which file you deleted. The same goes for a note this session wrote itself if the user kept working here and finished it. Delete only that one note — never another `HANDOFF*.md`, even if it looks finished. If anything is left, failed or was skipped, keep the note (or write your own, step 4) and say what remains.
+5. **Delete the note when its work is done.** Once every task in the note's **Tasks** is actually finished (and verified where the note says how), nothing in **Open questions** is still waiting on the user, and nothing you were asked to add is left, delete the note you resumed from (e.g. `rm HANDOFF-<task-slug>.md` / `Remove-Item HANDOFF-<task-slug>.md`) and tell the user in one line which file you deleted (delete its `HANDOFF-<task-slug>.patch` too, if there is one, and the `wip/<task-slug>` branch only if its commits are already merged or pushed elsewhere). The same goes for a note this session wrote itself if the user kept working here and finished it. Delete only that one note — never another `HANDOFF*.md`, even if it looks finished. If anything is left, failed or was skipped, keep the note (or write your own, step 4) and say what remains.
 
 ## Rules
 
