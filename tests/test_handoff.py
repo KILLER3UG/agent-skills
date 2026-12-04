@@ -28,12 +28,85 @@ class TestHandoff(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         os.environ["HANDOFF_STATE_DIR"] = self.tmp.name
-        for k in ("HANDOFF_THRESHOLD", "HANDOFF_WEEKLY_THRESHOLD"):
+        for k in ("HANDOFF_THRESHOLD", "HANDOFF_WEEKLY_THRESHOLD", "HANDOFF_STATE_KEEP_DAYS"):
             os.environ.pop(k, None)
+        # Most tests check the other triggers; the usage poll has its own tests below.
+        os.environ["HANDOFF_USAGE_POLL_MINUTES"] = "0"
 
     def tearDown(self):
         os.environ.pop("HANDOFF_STATE_DIR", None)
+        os.environ.pop("HANDOFF_USAGE_POLL_MINUTES", None)
         self.tmp.cleanup()
+
+    def _ctx(self, out):
+        return out["hookSpecificOutput"]["additionalContext"] if out else None
+
+    def test_usage_poll_when_claude_has_no_statusline(self):
+        os.environ["HANDOFF_USAGE_POLL_MINUTES"] = "20"
+        t = self._transcript(30_000, 40_000)
+        now = int(time.time() * 1000)
+        ev = {"session_id": "d", "transcript_path": t, "hook_event_name": "UserPromptSubmit"}
+        msg = self._ctx(handoff_check.check(ev, now_ms=now))
+        self.assertIn("mcp__ccd_session_mgmt__get_usage", msg)
+        self.assertIn("95%", msg)
+        self.assertIn("98%", msg)
+        self.assertIn("Session id for a note's 'Session:' line: d", msg)
+        self.assertIsNone(handoff_check.check(ev, now_ms=now + 19 * 60_000))
+        self.assertIsNotNone(handoff_check.check(ev, now_ms=now + 21 * 60_000))
+
+    def test_usage_poll_uses_custom_thresholds(self):
+        os.environ["HANDOFF_USAGE_POLL_MINUTES"] = "20"
+        os.environ["HANDOFF_THRESHOLD"] = "90"
+        msg = self._ctx(handoff_check.check({"session_id": "d2"}))
+        self.assertIn("at or above 90%", msg)
+
+    def test_usage_poll_silent_with_fresh_statusline(self):
+        os.environ["HANDOFF_USAGE_POLL_MINUTES"] = "20"
+        self._record(50, 50)
+        self.assertIsNone(handoff_check.check({"session_id": "f"}))
+
+    def test_usage_poll_after_statusline_goes_stale(self):
+        os.environ["HANDOFF_USAGE_POLL_MINUTES"] = "20"
+        self._record(99, 99, age_ms=handoff_check.STALE_MS + 1000)
+        msg = self._ctx(handoff_check.check({"session_id": "st"}))
+        self.assertIn("get_usage", msg)
+        self.assertNotIn("usage at 99%", msg)
+
+    def test_usage_poll_off_by_default_in_tests_and_when_zero(self):
+        self.assertIsNone(handoff_check.check({"session_id": "z"}))
+
+    def test_usage_poll_not_for_codex_or_gemini(self):
+        os.environ["HANDOFF_USAGE_POLL_MINUTES"] = "20"
+        g = self._write("chat.jsonl", [{"type": "gemini", "timestamp": "2000-01-01T00:00:00Z",
+                                        "tokens": {"input": 1000, "cached": 0}}])
+        self.assertIsNone(handoff_check.check({"session_id": "g", "transcript_path": g}))
+        self.assertIsNone(handoff_check.check({"session_id": "g2", "hook_event_name": "BeforeAgent"}))
+        cx = str(Path(self.tmp.name) / ".codex" / "sessions" / "none.jsonl")
+        self.assertIsNone(handoff_check.check({"session_id": "c", "transcript_path": cx}))
+
+    def test_usage_poll_yields_to_real_trigger(self):
+        os.environ["HANDOFF_USAGE_POLL_MINUTES"] = "20"
+        t = self._transcript(30_000, 120_000)
+        msg = self._ctx(handoff_check.check({"session_id": "y", "transcript_path": t}))
+        self.assertIn("~120k", msg)
+        self.assertNotIn("get_usage", msg)
+
+    def test_state_prunes_old_sessions(self):
+        now = int(time.time() * 1000)
+        day = 86_400_000
+        state_file = Path(self.tmp.name) / "handoff-state.json"
+        state_file.write_text(json.dumps({
+            "old": {"touched": now - 15 * day, "seen": {}},
+            "recent": {"touched": now - 3 * day, "seen": {}},
+            "legacy": {"seen": {"5h|1": True}},
+            "junk": 5,
+        }))
+        handoff_check.check({"session_id": "new"}, now_ms=now)
+        state = json.loads(state_file.read_text())
+        self.assertEqual(sorted(state), ["legacy", "new", "recent"])
+        self.assertEqual(state["legacy"]["touched"], now)  # clock starts now for old-format entries
+        handoff_check.check({"session_id": "new"}, now_ms=now + 15 * day)
+        self.assertEqual(sorted(json.loads(state_file.read_text())), ["new"])
 
     def _record(self, five=None, week=None, age_ms=0):
         usage = usage_statusline.parse(_status(five, week))

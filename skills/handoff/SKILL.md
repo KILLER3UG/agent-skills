@@ -13,12 +13,12 @@ Every turn re-sends the whole conversation so far, so a long session costs more 
 
 Don't assert this — **show the numbers**. The hook reminder quotes the measured context size (from the transcript's real token usage) and what this session started with; repeat them to the user, e.g. *"This chat is ~150k tokens and every message re-sends all of it; a new session from the handoff note starts near ~33k, so each message costs about 5x less."* Without a hook, get the current size from `get_usage` (`context.tokensUsed`) when available. If a new session would not be at least ~2x cheaper (the chat is still small), don't push for a switch.
 
-**Prompt caching changes the size of the savings, not the direction.** Re-sent context is mostly *cache reads*, billed at ~0.1x a normal input token (cache writes ~1.25x). The hook measures the cache hit rate from the transcript (often 95-99%) and reports one of two cases:
+**Prompt caching changes the size of the savings, not the direction.** Re-sent context is mostly *cache reads*, billed far below a normal input token. The numbers below are Claude's (reads ~0.1x, writes ~1.25x); other harnesses differ (Codex/OpenAI reads ~0.1x with no write premium, Gemini reads ~0.25x with no write premium; see "Limits and assumptions"), and the hook uses the right ones for the harness it runs in. The hook measures the cache hit rate from the transcript (often 95-99%) and reports one of two cases:
 
 - **Warm cache (working steadily):** both this chat and a new one get cache reads, so the new one is still ~`current / fresh` times cheaper per message, but in absolute terms each message here is cheap. Switching costs a one-time cache write of the new session's start, so it pays off only after *N* more messages (`N = 1.25 x fresh / (0.1 x (current - fresh))`, often ~5-15). If only a few messages are left, finishing here is fine.
 - **Cold cache (resumed, or idle longer than the cache lifetime, ~5 min by default and 1 h on some plans):** the cache has expired, so the next message here re-writes the *whole* context at ~1.25x, about 12x the price of a warm message. A new session's first message writes far less, so switching is cheaper immediately. This is the strongest case for a new session, and it's exactly the "reopened old chat" situation.
 
-The weights are Anthropic API list-price ratios; how subscription usage limits weight cached tokens is not published, so present the result as an estimate.
+The weights are API list-price ratios for each provider; how subscription usage limits weight cached tokens is not published, so present the result as an estimate.
 
 > **Automatic trigger (Claude Code, Codex CLI, Gemini CLI):** run `python scripts/install_hooks.py --target claude|codex|gemini` from this skill's folder once. It adds hooks that tell the model to run this skill at 5-hour ≥ 95%, weekly ≥ 98%, or when the chat has grown large or was reopened. In any other agent, the skill still works when you ask for it. See [Automatic trigger setup](#automatic-trigger-setup).
 
@@ -26,6 +26,7 @@ The weights are Anthropic API list-price ratios; how subscription usage limits w
 
 - The user asks (`/handoff`, "make a handoff", "save where we are").
 - A hook reminder says `5-hour usage at NN%` (≥ 95%) or `weekly usage at NN%` (≥ 98%).
+- A hook reminder says plan usage isn't visible to the hook and asks you to call `get_usage`: call it (load it with ToolSearch if it is deferred); if the 5-hour window is ≥ 95% or the weekly window ≥ 98%, run this skill, otherwise carry on without mentioning it.
 - A hook reminder says this session's context is large: it crossed ~100k tokens (and ≥ 2x a fresh start), grew another 50k, **was resumed**, or **the user came back after an hour+ break**. This is how a reopened old chat gets caught: the very first message after resuming triggers the reminder, so write/refresh the handoff and recommend a new session before continuing the long conversation.
 - During a long multi-step task, if you have `mcp__ccd_session_mgmt__get_usage` available, check it every ~15 tool calls; if the "5-hour limit" window shows `percentUsed >= 95`, the "Weekly · all models" window shows `percentUsed >= 98`, or `context.tokensUsed` is past ~100k and at least 2x where this session started, stop and run this skill.
 - When the weekly limit is the trigger, say in the handoff when it resets — the next session may not be able to start until then.
@@ -99,7 +100,7 @@ Skills can't watch usage on their own, so the automatic trigger is one stdlib-on
 
 | Harness | Install | Hook events | Chat size from | Plan usage (5-hour / weekly) from |
 |---|---|---|---|---|
-| **Claude Code** | `python scripts/install_hooks.py --target claude` → `~/.claude/settings.json` | `SessionStart`, `UserPromptSubmit`, `PostToolUse` | transcript `message.usage` (`input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens`) | `scripts/usage_statusline.py` status line (`rate_limits.five_hour` / `seven_day`) → `~/.claude/usage-state.json` |
+| **Claude Code** | `python scripts/install_hooks.py --target claude` → `~/.claude/settings.json` | `SessionStart`, `UserPromptSubmit`, `PostToolUse` | transcript `message.usage` (`input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens`) | `scripts/usage_statusline.py` status line (`rate_limits.five_hour` / `seven_day`) → `~/.claude/usage-state.json`; where no status line runs (desktop app), a reminder every ~20 min to call `get_usage` |
 | **OpenAI Codex CLI** | `python scripts/install_hooks.py --target codex` → `$CODEX_HOME/hooks.json` (default `~/.codex`), then trust it with `/hooks` in Codex | `SessionStart`, `UserPromptSubmit`, `PostToolUse` | rollout `token_count` events: `info.last_token_usage.input_tokens` (includes `cached_input_tokens`) | the same `token_count` events: `rate_limits.primary` / `secondary` (`used_percent`, `window_minutes`) — no status line needed |
 | **Google Gemini CLI** | `python scripts/install_hooks.py --target gemini` → `~/.gemini/settings.json` | `SessionStart`, `BeforeAgent`, `AfterTool` | chat records `tokens.input` (includes `tokens.cached`) | not available, so only the chat-size check runs |
 
@@ -108,7 +109,8 @@ Other agents (Antigravity, Hermes, ...) can still use this skill when you ask fo
 What the hook does:
 1. **Plan usage:** 5-hour ≥ 95% or weekly ≥ 98%. Fires once per session per usage window. Status-line readings older than 10 minutes are ignored.
 2. **Chat size:** at least 100k tokens **and** at least 2x what a fresh session starts with. Fires when it first crosses that line, every +50k after, when the chat is resumed, and when the user comes back after 60+ minutes. The reminder quotes the measured numbers and the cache hit rate, and says whether the cache is warm (reports after how many messages switching pays off) or cold (switching is cheaper right away).
-3. **Safe file names:** every reminder includes this session's id and lists the existing `HANDOFF*.md` files in the working directory, marked as this session's note (may refresh) or another session's (do not overwrite).
+3. **Usage poll (Claude only):** when neither of the above fires and there is no status-line reading from the last 10 minutes, at most every 20 minutes it asks the model to call `mcp__ccd_session_mgmt__get_usage` itself and run this skill if 5-hour ≥ 95% or weekly ≥ 98%. Codex has its own usage data and Gemini has none, so they never get this reminder.
+4. **Safe file names:** every reminder includes this session's id and lists the existing `HANDOFF*.md` files in the working directory, marked as this session's note (may refresh) or another session's (do not overwrite).
 
 ```bash
 # from the installed skill folder, e.g. ~/.claude/skills/handoff
@@ -126,10 +128,11 @@ echo '{"rate_limits":{"five_hour":{"used_percentage":96},"seven_day":{"used_perc
 echo '{"session_id":"smoke","hook_event_name":"PostToolUse","cwd":"."}' | python scripts/handoff_check.py
 ```
 
-Settings (environment variables): `HANDOFF_THRESHOLD` (5-hour %, default 95), `HANDOFF_WEEKLY_THRESHOLD` (weekly %, default 98), `HANDOFF_CONTEXT_TOKENS` (default 100000), `HANDOFF_CONTEXT_RATIO` (default 2), `HANDOFF_CONTEXT_STEP` (default 50000), `HANDOFF_IDLE_MINUTES` (default 60), `HANDOFF_CACHE_TTL_MINUTES` (default 5; set 60 if your plan uses the 1-hour cache), `HANDOFF_STATE_DIR`.
+Settings (environment variables): `HANDOFF_THRESHOLD` (5-hour %, default 95), `HANDOFF_WEEKLY_THRESHOLD` (weekly %, default 98), `HANDOFF_CONTEXT_TOKENS` (default 100000), `HANDOFF_CONTEXT_RATIO` (default 2), `HANDOFF_CONTEXT_STEP` (default 50000), `HANDOFF_IDLE_MINUTES` (default 60), `HANDOFF_CACHE_TTL_MINUTES` (default 5; set 60 if your plan uses the 1-hour cache), `HANDOFF_USAGE_POLL_MINUTES` (default 20; 0 turns the usage poll off), `HANDOFF_STATE_KEEP_DAYS` (default 14; sessions not seen for this long are dropped from `handoff-state.json`), `HANDOFF_STATE_DIR`.
 
 Limits and assumptions:
 - A hook can only remind. It can't open a new session; the user decides.
 - Cache prices are estimates from public API price ratios: Claude reads ~0.1x, writes ~1.25x; Codex (OpenAI) cached input ~0.1x; Gemini cached input ~0.25x. How subscription limits count cached tokens isn't published.
 - The Codex and Gemini file formats come from their official docs and source code, but haven't been tested against a real Codex or Gemini install yet. If a format differs, the hook finds no data and stays silent; it doesn't crash.
-- In Claude Code, plan usage needs the status line, which may not run in every host (e.g. the desktop app). The chat-size check reads the transcript directly, so it works wherever hooks run.
+- In Claude Code, the hook reads plan usage only from the status line, which doesn't run in every host (e.g. the desktop app). There it falls back to the usage poll: a short reminder, at most every 20 minutes, that asks the model to call `get_usage`. That works only if the model has that tool (the desktop app does) and follows the reminder, and usage can climb between two polls. The chat-size check reads the transcript directly, so it works wherever hooks run.
+- `~/.claude/handoff-state.json` keeps one small entry per session; entries not touched for 14 days are pruned.

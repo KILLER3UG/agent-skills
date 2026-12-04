@@ -17,6 +17,11 @@ Tells the model to run the handoff skill and recommend a NEW session when either
    session is resumed, and when the user comes back after
    HANDOFF_IDLE_MINUTES (60) without sending a message.
 
+If neither fires and this is Claude without a fresh status-line reading (e.g. the
+desktop app, where no status line runs), it instead asks the model, at most every
+HANDOFF_USAGE_POLL_MINUTES (20), to check plan usage with get_usage itself.
+Sessions not seen for HANDOFF_STATE_KEEP_DAYS (14) are pruned from the state file.
+
 The context message quotes measured numbers (current context vs. what this
 session started with), so Claude can tell the user how much cheaper a new
 session is instead of asserting it.
@@ -205,11 +210,19 @@ def _windows_from_codex(rate_limits) -> list[tuple]:
     return out
 
 
+def fresh_usage_state() -> dict | None:
+    """The status line's usage reading, or None if missing or older than STALE_MS."""
+    s = _load(state_dir() / "usage-state.json")
+    if not s or time.time() * 1000 - s.get("updated", 0) > STALE_MS:
+        return None
+    return s
+
+
 def usage_hits(seen: dict, rate_limits=None) -> list[str]:
     windows = _windows_from_codex(rate_limits)
     if not windows:
-        s = _load(state_dir() / "usage-state.json")
-        if not s or time.time() * 1000 - s.get("updated", 0) > STALE_MS:
+        s = fresh_usage_state()
+        if not s:
             return []
         windows = [(s.get("fiveHourPct"), "5-hour", s.get("resetsAt"), False),
                    (s.get("weeklyPct"), "weekly", s.get("weeklyResetsAt"), True)]
@@ -325,13 +338,72 @@ def file_guidance(hook_input: dict) -> str:
     )
 
 
+def harness_of(hook_input: dict, m: dict | None) -> str:
+    """Which harness sent this hook: from the transcript's format, else from hints."""
+    if m and m.get("harness"):
+        return m["harness"]
+    if (hook_input.get("hook_event_name") or "") in EVENT_ALIASES:
+        return "gemini"
+    path = str(hook_input.get("transcript_path") or "").replace("\\", "/").lower()
+    if "/.codex/" in path:
+        return "codex"
+    if "/.gemini/" in path:
+        return "gemini"
+    return "claude"
+
+
+def usage_poll(hook_input: dict, sess: dict, now_ms: int, m: dict | None) -> str | None:
+    """Ask Claude to check plan usage itself when the hook can't see it.
+
+    The status line (the only source of plan usage in Claude Code) doesn't run in
+    every host, e.g. the desktop app. There, at most every HANDOFF_USAGE_POLL_MINUTES
+    (default 20; 0 turns it off), remind the model to call get_usage.
+    """
+    every_ms = _env("HANDOFF_USAGE_POLL_MINUTES", 20) * 60_000
+    if every_ms <= 0 or harness_of(hook_input, m) != "claude" or fresh_usage_state():
+        return None
+    last = sess.get("usagePoll")
+    if last is not None and now_ms - last < every_ms:
+        return None
+    sess["usagePoll"] = now_ms
+    five = round(_env("HANDOFF_THRESHOLD", 95))
+    week = round(_env("HANDOFF_WEEKLY_THRESHOLD", 98))
+    sid = hook_input.get("session_id") or "unknown"
+    return (
+        "Handoff check: plan usage isn't visible to the hook here (no status line runs in this "
+        "host). If you have the mcp__ccd_session_mgmt__get_usage tool (load it with ToolSearch "
+        "'select:mcp__ccd_session_mgmt__get_usage' if it is deferred), call it now. If the "
+        f"5-hour window is at or above {five}% or the weekly window at or above {week}%, run the "
+        "handoff skill before more work and recommend a NEW session (say when the limit resets). "
+        "Otherwise, or if you don't have that tool, carry on and don't mention this check to the "
+        f"user. Session id for a note's 'Session:' line: {sid}."
+    )
+
+
+def prune_state(state: dict, now_ms: int) -> None:
+    """Drop sessions not seen for HANDOFF_STATE_KEEP_DAYS (default 14) days."""
+    keep_ms = _env("HANDOFF_STATE_KEEP_DAYS", 14) * 86_400_000
+    for sid in list(state):
+        sess = state[sid]
+        if not isinstance(sess, dict):
+            del state[sid]
+        elif "touched" not in sess:
+            sess["touched"] = now_ms  # entry from an older version: start its clock now
+        elif now_ms - _i(sess["touched"]) > keep_ms:
+            del state[sid]
+
+
 def check(hook_input: dict, now_ms: int | None = None) -> dict | None:
     now_ms = now_ms if now_ms is not None else int(time.time() * 1000)
     d = state_dir()
     state_file = d / "handoff-state.json"
     state = _load(state_file)
+    if not isinstance(state, dict):
+        state = {}
+    prune_state(state, now_ms)
     sid = hook_input.get("session_id") or "x"
     sess = state.setdefault(sid, {})
+    sess["touched"] = now_ms
     seen = sess.setdefault("seen", {})
 
     m = scan_transcript(hook_input.get("transcript_path"))
@@ -339,11 +411,19 @@ def check(hook_input: dict, now_ms: int | None = None) -> dict | None:
     ctx = context_hit(hook_input, sess, now_ms, m or {})
     if ctx:
         reasons.append(ctx)
+    poll = None if reasons else usage_poll(hook_input, sess, now_ms, m)
     try:
         d.mkdir(parents=True, exist_ok=True)
         state_file.write_text(json.dumps(state), encoding="utf-8")
     except OSError:
         pass
+    if poll:
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": hook_input.get("hook_event_name") or "PostToolUse",
+                "additionalContext": poll,
+            }
+        }
     if not reasons:
         return None
 
