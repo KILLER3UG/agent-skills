@@ -1,6 +1,6 @@
 ---
 name: handoff
-description: Write a handoff note (HANDOFF-<task>.md, never overwriting another session's note) so a fresh session can pick up exactly where this one stopped. Use when the user types /handoff, asks for a handoff/continuation note, or when a reminder says the 5-hour usage limit is at or above 95% or the weekly limit is at or above 98%, or that this session's context is large (e.g. on resume or after a long break). Also use proactively during long tasks if get_usage shows the 5-hour limit at 95%+ or the weekly limit at 98%+.
+description: Write a handoff note (HANDOFF-<task>.md, never overwriting another session's note) so a fresh session can pick up exactly where this one stopped. Use when the user types /handoff, asks for a handoff/continuation note, or when a reminder says the 5-hour usage limit is at or above 95% or the weekly limit is at or above 98%, or that this session's context is large (e.g. on resume or after a long break). Also use proactively during long tasks if get_usage shows the 5-hour limit at 95%+ or the weekly limit at 98%+, and when resuming work from a HANDOFF-*.md note (to restore its task list).
 ---
 
 # Handoff
@@ -34,6 +34,7 @@ The weights are Anthropic API list-price ratios; how subscription usage limits w
 
 1. **Stop starting new work.** Finish only the single edit you are in the middle of, if it is one call away; otherwise leave it and record it.
 2. **Gather facts cheaply** — from the conversation itself, not by re-reading the codebase. At most one quick command if needed (e.g. `git status --short` in a git repo).
+   - **Collect the task list.** Take every item from this session's task/to-do list (Claude Code `TodoWrite`/`TaskList` or the desktop app's plan list, Codex `update_plan`, Gemini `write_todos`) with its status, plus anything the user asked for that never made it onto the list, and anything you promised to do later. Every task that isn't finished must end up in the note's **Tasks** section — never drop one silently.
 3. **Pick the file safely — look before you write.** Several sessions often share one working directory, and each may write a handoff. Never overwrite a note you didn't write in this session.
    1. List what's there: every `HANDOFF*.md` in the working directory (e.g. `ls HANDOFF*.md` / `Get-ChildItem HANDOFF*.md`). The hook reminder also lists them and says which ones belong to this session.
    2. Name the file after the task: `HANDOFF-<task-slug>.md` (lowercase, hyphens, ≤ 40 chars, e.g. `HANDOFF-proteus-ic-fix.md`). Don't use a bare `HANDOFF.md` for new notes.
@@ -41,7 +42,7 @@ The weights are Anthropic API list-price ratios; how subscription usage limits w
    4. Never rename, move, merge into or delete another session's handoff.
 4. **Write the note** with the template below. Keep it under ~80 lines. Use absolute paths. Fill in the `Session:` line with this session's id (the hook reminder gives it; otherwise use a short unique tag such as the date-time plus the task slug) so later you, and other sessions, can tell whose note it is.
 5. **Tell the user** in 2–4 lines: the exact file name and path, the usage % and reset time (if known), a clear recommendation to **start a new session rather than continue this one** (it re-sends this whole long conversation every turn, so continuing costs far more tokens), and the exact line to paste into the new session:
-   `Read <working dir>\HANDOFF-<task-slug>.md and continue from "Next steps".`
+   `Read <working dir>\HANDOFF-<task-slug>.md, load its "Tasks" into your task list, and continue from "Next steps".`
 6. **Then stop.** Don't offer to keep working in this session. If the user insists on continuing here anyway, do so, but keep replies and tool output short.
 
 ## Template
@@ -53,10 +54,11 @@ _Written: <date time> · Session: <session id or unique tag> · Reason: <5-hour 
 ## Goal
 <What the user asked for, in their words where possible. 1–3 lines.>
 
-## Status
-- Done: <finished pieces, with file paths>
-- In progress: <the piece that was mid-way, and exactly how far it got>
-- Not started: <remaining pieces>
+## Tasks
+<!-- One line per task, in order. [x] done · [~] in progress · [ ] not started. Copy this session's task list; add any requested work that wasn't on it. -->
+- [x] <finished task> — <file paths / commit>
+- [~] <task that was mid-way> — <exactly how far it got, what is left>
+- [ ] <task still to do> — <enough detail to do it without asking>
 
 ## Key decisions & context
 - <Decisions made with the user, constraints, preferences, gotchas discovered — the stuff not obvious from the files>
@@ -75,9 +77,17 @@ _Written: <date time> · Session: <session id or unique tag> · Reason: <5-hour 
 - <what has been tested/checked, and what has not>
 ```
 
+## Resuming from a handoff note
+
+When a new session is told to continue from a `HANDOFF-*.md` note:
+1. Read the note. Put every `[~]` and `[ ]` line from **Tasks** into your task-list tool (the same tools as in step 2), keeping the order; mark the `[~]` one in progress.
+2. Ask the user anything listed under **Open questions** that blocks the first step; otherwise start on **Next steps** 1 right away.
+3. If you later write your own handoff for the same work, it is a new note with your own `Session:` line (step 3) — don't edit the one you resumed from.
+
 ## Rules
 
-- Facts only — never claim something was tested or finished if it wasn't.
+- Facts only — never claim something was tested or finished if it wasn't. Mark a task `[x]` only if it is actually done.
+- If nothing is left, say so explicitly (`- [x] all tasks done` and `Next steps: none`) so the next session doesn't hunt for work.
 - The note must be self-contained: the new session will not see this conversation, so include every decision and detail it needs.
 - No secrets, tokens or passwords in the file.
 - Never overwrite, rename or delete a handoff file another session wrote (see step 3).
