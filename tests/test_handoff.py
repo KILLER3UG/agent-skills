@@ -287,6 +287,73 @@ class TestHandoff(unittest.TestCase):
                                              "hook_event_name": "SessionStart", "source": "resume"}))
         self.assertNotIn("already wrote", msg)
 
+    def _notes_dir(self):
+        cwd = Path(self.tmp.name) / "notes"
+        cwd.mkdir()
+        (cwd / "HANDOFF-done-mine.md").write_text(
+            "# Handoff - done mine\n_Session: me-5_\n\n## Tasks\n<!-- [ ] not started -->\n"
+            "- [x] first\n- [X] second\n\n## Next steps\n- [ ] not a task line\n")
+        (cwd / "HANDOFF-done-other.md").write_text(
+            "# Handoff - done other\n_Session: other_\n\n## Tasks\n- [x] all tasks done\n")
+        (cwd / "HANDOFF-open.md").write_text(
+            "# Handoff - open\n_Session: other_\n\n## Tasks\n- [x] a\n- [ ] b\n")
+        (cwd / "HANDOFF-mid.md").write_text(
+            "# Handoff - mid\n_Session: me-5_\n\n## Tasks\n- [x] a\n- [~] b\n")
+        (cwd / "HANDOFF-empty.md").write_text("# Handoff - empty\n_Session: other_\n\n## Tasks\n")
+        return cwd
+
+    def test_finished_notes_flagged(self):
+        cwd = self._notes_dir()
+        found = {n: done for n, _, _, done in handoff_check.find_handoffs(str(cwd), "me-5")}
+        self.assertEqual(found, {"HANDOFF-done-mine.md": True, "HANDOFF-done-other.md": True,
+                                 "HANDOFF-open.md": False, "HANDOFF-mid.md": False,
+                                 "HANDOFF-empty.md": False})
+
+    def test_finished_note_wording_own_vs_other(self):
+        cwd = self._notes_dir()
+        desc = "; ".join(handoff_check.existing_handoffs(str(cwd), "me-5"))
+        self.assertIn("HANDOFF-done-mine.md (Handoff - done mine; all tasks done; THIS session's note: "
+                      "delete it (only that file) and tell the user)", desc)
+        self.assertIn("HANDOFF-done-other.md (Handoff - done other; all tasks done; another session or "
+                      "unknown: mention it to the user once and offer to delete it; don't delete it unasked)", desc)
+        self.assertIn("HANDOFF-mid.md (Handoff - mid; THIS session's note: you may refresh it)", desc)
+        self.assertIn("HANDOFF-open.md (Handoff - open; another session or unknown: do NOT overwrite)", desc)
+
+    def test_startup_reminder_fires_once(self):
+        cwd = self._notes_dir()
+        ev = {"session_id": "me-5", "cwd": str(cwd), "hook_event_name": "SessionStart", "source": "startup"}
+        msg = self._ctx(handoff_check.check(ev))
+        self.assertIn("finished handoff notes (all tasks done)", msg)
+        self.assertIn("HANDOFF-done-mine.md", msg)
+        self.assertIn("HANDOFF-done-other.md", msg)
+        self.assertNotIn("HANDOFF-open.md", msg)
+        self.assertIsNone(handoff_check.check(ev))
+        # Not on resume or other events.
+        for extra in ({"source": "resume"}, {"hook_event_name": "UserPromptSubmit"}):
+            self.assertIsNone(handoff_check.check({**ev, "session_id": "n-" + str(extra), **extra}))
+
+    def test_startup_reminder_joins_usage_poll(self):
+        os.environ["HANDOFF_USAGE_POLL_MINUTES"] = "20"
+        cwd = self._notes_dir()
+        msg = self._ctx(handoff_check.check({"session_id": "p", "cwd": str(cwd),
+                                             "hook_event_name": "SessionStart", "source": "startup"}))
+        self.assertIn("get_usage", msg)
+        self.assertIn("finished handoff notes", msg)
+
+    def test_no_startup_reminder_without_finished_notes(self):
+        cwd = Path(self.tmp.name) / "open-only"
+        cwd.mkdir()
+        (cwd / "HANDOFF-x.md").write_text("# Handoff - x\n_Session: s_\n\n## Tasks\n- [ ] todo\n")
+        self.assertIsNone(handoff_check.check({"session_id": "s", "cwd": str(cwd),
+                                               "hook_event_name": "SessionStart", "source": "startup"}))
+
+    def test_only_first_lines_of_note_read(self):
+        cwd = Path(self.tmp.name) / "long"
+        cwd.mkdir()
+        filler = "\n".join("text" for _ in range(handoff_check.NOTE_MAX_LINES))
+        (cwd / "HANDOFF-long.md").write_text(f"# Handoff - long\n{filler}\n## Tasks\n- [x] done\n")
+        self.assertFalse(handoff_check.find_handoffs(str(cwd), "s")[0][3])
+
     def _write(self, name, records):
         path = Path(self.tmp.name) / name
         path.write_text("\n".join(json.dumps(r) for r in records) + "\n")

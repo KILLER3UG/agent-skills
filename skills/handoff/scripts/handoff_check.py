@@ -28,6 +28,10 @@ If nothing fires and this is Claude without a fresh status-line reading (e.g. th
 desktop app, where no status line runs), it instead asks the model, at most every
 HANDOFF_USAGE_POLL_MINUTES (20), to check plan usage (and context, if 2 is enabled) with get_usage.
 Sessions not seen for HANDOFF_STATE_KEEP_DAYS (14) are pruned from the state file.
+
+Every reminder lists the HANDOFF*.md notes in cwd and flags finished ones (all
+tasks done). On a fresh start (SessionStart, source "startup") it also lists
+finished notes once per session, so they get cleaned up even if nobody resumes them.
 """
 from __future__ import annotations
 
@@ -318,8 +322,37 @@ def context_hit(hook_input: dict, sess: dict, now_ms: int, m: dict | None = None
     )
 
 
-def find_handoffs(cwd: str | None, session_id: str) -> list[tuple[str, str, bool]]:
-    """(file name, title, written by this session) for each HANDOFF*.md in cwd."""
+NOTE_MAX_LINES = 200  # how much of each HANDOFF*.md the hook reads
+
+
+def note_done(lines: list[str]) -> bool:
+    """True if a note's '## Tasks' section shows every task finished.
+
+    Done = at least one '- [x]' line and no '- [ ]' / '- [~]' line, or a line in
+    the section saying 'all tasks done' with no open task.
+    """
+    in_tasks = False
+    done = open_ = 0
+    all_done = False
+    for ln in lines:
+        s = ln.strip()
+        if s.startswith("## "):
+            in_tasks = s[3:].strip().lower().startswith("tasks")
+            continue
+        if not in_tasks:
+            continue
+        if "all tasks done" in s.lower():
+            all_done = True
+        box = s[2:5].lower() if s[:2] in ("- ", "* ") else ""
+        if box == "[x]":
+            done += 1
+        elif box in ("[ ]", "[~]"):
+            open_ += 1
+    return open_ == 0 and (done > 0 or all_done)
+
+
+def find_handoffs(cwd: str | None, session_id: str) -> list[tuple[str, str, bool, bool]]:
+    """(file name, title, written by this session, all tasks done) for each HANDOFF*.md in cwd."""
     if not cwd:
         return []
     out = []
@@ -328,29 +361,57 @@ def find_handoffs(cwd: str | None, session_id: str) -> list[tuple[str, str, bool
     except OSError:
         return []
     for f in files:
+        lines = []
         try:
-            head = f.read_text(encoding="utf-8", errors="replace")[:600]
+            with f.open(encoding="utf-8", errors="replace") as fh:
+                for i, ln in enumerate(fh):
+                    if i >= NOTE_MAX_LINES:
+                        break
+                    lines.append(ln.rstrip("\r\n"))
         except OSError:
             continue
+        head = "\n".join(lines)[:600]
         title = next((ln.lstrip("# ").strip() for ln in head.splitlines() if ln.startswith("#")), "?")
-        out.append((f.name, title[:60], bool(session_id and session_id in head)))
+        out.append((f.name, title[:60], bool(session_id and session_id in head), note_done(lines)))
     return out
 
 
+def _describe(mine: bool, done: bool) -> str:
+    if done and mine:
+        return "all tasks done; THIS session's note: delete it (only that file) and tell the user"
+    if done:
+        return ("all tasks done; another session or unknown: mention it to the user once and "
+                "offer to delete it; don't delete it unasked")
+    return "THIS session's note: you may refresh it" if mine else "another session or unknown: do NOT overwrite"
+
+
 def existing_handoffs(cwd: str | None, session_id: str) -> list[str]:
-    """Describe HANDOFF*.md files in cwd and whether each belongs to this session."""
+    """Describe HANDOFF*.md files in cwd, whether each belongs to this session and is finished."""
     return [
-        f"{name} ({title}; "
-        + ("THIS session's note: you may refresh it" if mine else "another session or unknown: do NOT overwrite")
-        + ")"
-        for name, title, mine in find_handoffs(cwd, session_id)
+        f"{name} ({title}; {_describe(mine, done)})"
+        for name, title, mine, done in find_handoffs(cwd, session_id)
     ]
+
+
+def finished_notes_reminder(hook_input: dict, sess: dict) -> str | None:
+    """Once per session, on a fresh start, list handoff notes whose tasks are all done."""
+    event = hook_input.get("hook_event_name") or ""
+    if event != "SessionStart" or hook_input.get("source") != "startup" or sess.get("finishedNotes"):
+        return None
+    sid = hook_input.get("session_id") or ""
+    done = [f"{name} ({title}; {_describe(mine, True)})"
+            for name, title, mine, fin in find_handoffs(hook_input.get("cwd"), sid) if fin]
+    if not done:
+        return None
+    sess["finishedNotes"] = True
+    return f"Handoff check: finished handoff notes (all tasks done) in {hook_input.get('cwd')}: {'; '.join(done)}."
 
 
 def own_note_guidance(hook_input: dict) -> str:
     """If this session already wrote a note, reuse it instead of writing a new one."""
     cwd = hook_input.get("cwd")
-    mine = [name for name, _, own in find_handoffs(cwd, hook_input.get("session_id") or "") if own]
+    mine = [name for name, _, own, done in find_handoffs(cwd, hook_input.get("session_id") or "")
+            if own and not done]
     if not mine:
         return ""
     path = str(Path(cwd) / mine[-1])
@@ -453,20 +514,23 @@ def check(hook_input: dict, now_ms: int | None = None) -> dict | None:
     if ctx:
         reasons.append(ctx)
     poll = None if reasons else usage_poll(hook_input, sess, now_ms, m)
+    finished = finished_notes_reminder(hook_input, sess)
     try:
         d.mkdir(parents=True, exist_ok=True)
         state_file.write_text(json.dumps(state), encoding="utf-8")
     except OSError:
         pass
-    if poll:
+    if not reasons:
+        # The full reminder below already lists finished notes, so this only joins the poll.
+        extra = " ".join(x for x in (poll, finished) if x)
+        if not extra:
+            return None
         return {
             "hookSpecificOutput": {
                 "hookEventName": hook_input.get("hook_event_name") or "PostToolUse",
-                "additionalContext": poll,
+                "additionalContext": extra,
             }
         }
-    if not reasons:
-        return None
 
     msg = "; ".join(reasons) + (
         ". Before doing more work, run the handoff skill: write (or refresh your own) handoff "
